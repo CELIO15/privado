@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Meu App Financeiro</title>
+    <!-- Inclusão oficial do Chart.js via CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            min-height: 100vh;
+            background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
+            font-family: Arial, sans-serif;
+            color: #ffffff;
+        }
+
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+
+        header h1 {
+            text-align: center;
+            color: #ffffff;
+            text-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
+        }
+
+        .dashboard {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin-bottom: 20px;
+        }
+
+        .card {
+            background: rgba(255, 255, 255, 0.15);
+            padding: 15px;
+            border-radius: 8px;
+            text-align: center;
+            backdrop-filter: blur(5px);
+        }
+
+        .card h3 {
+            margin: 0 0 10px 0;
+            font-size: 1.1rem;
+            opacity: 0.9;
+        }
+
+        .card p {
+            margin: 0;
+            font-size: 1.5rem;
+            font-weight: bold;
+        }
+
+        .chart-container {
+            background: rgba(255, 255, 255, 0.1);
+            padding: 20px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            backdrop-filter: blur(5px);
+        }
+
+        form {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            background: rgba(255, 255, 255, 0.1);
+            padding: 20px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+        }
+
+        input, select, button {
+            padding: 10px;
+            border: none;
+            border-radius: 4px;
+            font-size: 16px;
+        }
+
+        input, select {
+            flex: 1;
+            min-width: 150px;
+        }
+
+        button {
+            background-color: #28a745;
+            color: white;
+            cursor: pointer;
+            font-weight: bold;
+            transition: background 0.3s;
+        }
+
+        button:hover {
+            background-color: #218838;
+        }
+
+        ul {
+            list-style: none;
+            padding: 0;
+        }
+
+        li {
+            background: rgba(255, 255, 255, 0.15);
+            margin-bottom: 10px;
+            padding: 12px 15px;
+            border-radius: 4px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Meu App Financeiro</h1>
+        </header>
+
+        <section class="dashboard">
+            <div class="card">
+                <h3>Entradas</h3>
+                <p id="total-entradas">R$ 0.00</p>
+            </div>
+            <div class="card">
+                <h3>Saídas</h3>
+                <p id="total-saidas">R$ 0.00</p>
+            </div>
+            <div class="card">
+                <h3>Saldo Geral</h3>
+                <p id="saldo-geral">R$ 0.00</p>
+            </div>
+        </section>
+
+        <div class="chart-container">
+            <canvas id="financeChart"></canvas>
+        </div>
+        
+        <form id="form">
+            <input type="text" id="descricao" placeholder="Descrição" required>
+            <input type="number" id="valor" placeholder="Valor" step="0.01" required>
+            <select id="tipo" required>
+                <option value="entrada">Entrada</option>
+                <option value="saida">Saída</option>
+            </select>
+            <button type="submit">Adicionar</button>
+        </form>
+
+        <ul id="lista-transacoes"></ul>
+    </div>
+
+    <script>
+        const form = document.getElementById('form');
+        const lista = document.getElementById('lista-transacoes');
+        const elEntradas = document.getElementById('total-entradas');
+        const elSaidas = document.getElementById('total-saidas');
+        const elSaldo = document.getElementById('saldo-geral');
+        let financeChart;
+
+        function renderizarGrafico(entradas, saidas) {
+            const canvasElement = document.getElementById('financeChart');
+            if (!canvasElement) return;
+            const ctx = canvasElement.getContext('2d');
+            
+            if (financeChart) {
+                financeChart.destroy();
+            }
+
+            financeChart = new Chart(ctx, {
+                type: 'doughnut',
+                data: {
+                    labels: ['Entradas', 'Saídas'],
+                    datasets: [{
+                        data: [entradas, saidas],
+                        backgroundColor: ['#28a745', '#dc3545'],
+                        borderWidth: 0
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    plugins: {
+                        legend: {
+                            position: 'bottom',
+                            labels: {
+                                color: '#ffffff'
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        function atualizarResumo() {
+            const itens = lista.querySelectorAll('li');
+            let entradas = 0;
+            let saidas = 0;
+
+            itens.forEach(item => {
+                const textoTipo = item.querySelector('span').textContent;
+                const textoValor = item.querySelector('strong').textContent.replace('R$ ', '');
+                const valor = parseFloat(textoValor) || 0;
+
+                if (textoTipo.includes('+')) {
+                    entradas += valor;
+                } else if (textoTipo.includes('-')) {
+                    saidas += valor;
+                }
+            });
+
+            const saldo = entradas - saidas;
+
+            elEntradas.textContent = `R$ ${entradas.toFixed(2)}`;
+            elSaidas.textContent = `R$ ${saidas.toFixed(2)}`;
+            elSaldo.textContent = `R$ ${saldo.toFixed(2)}`;
+
+            renderizarGrafico(entradas, saidas);
+        }
+
+        document.addEventListener('DOMContentLoaded', async () => {
+            try {
+                const response = await fetch('/transactions');
+                if (response.ok) {
+                    const transacoes = await response.json();
+                    lista.innerHTML = '';
+                    transacoes.forEach(t => {
+                        const item = document.createElement('li');
+                        const valorNumerico = parseFloat(t.valor);
+                        const valorFormatado = !isNaN(valorNumerico) ? valorNumerico.toFixed(2) : '0.00';
+                        const descricao = t.descricao || 'Sem descrição';
+
+                        item.innerHTML = `
+                            <span>${descricao} (${t.tipo === 'entrada' ? '+' : '-'})</span>
+                            <strong>R$ ${valorFormatado}</strong>
+                        `;
+                        lista.appendChild(item);
+                    });
+                    atualizarResumo();
+                }
+            } catch (error) {
+                console.error('Erro ao carregar transações:', error);
+            }
+        });
+
+        form.addEventListener('submit', async function(e) {
+            e.preventDefault();
+            
+            const descricaoInput = document.getElementById('descricao').value;
+            const valorInput = parseFloat(document.getElementById('valor').value);
+            const tipoInput = document.getElementById('tipo').value;
+
+            const transacao = { 
+                descricao: descricaoInput, 
+                valor: valorInput, 
+                tipo: tipoInput 
+            };
+
+            try {
+                const response = await fetch('/transactions', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(transacao)
+                });
+
+                if (response.ok) {
+                    // Como o servidor retorna apenas o ID, usamos os dados locais
+                    const valorFormatado = !isNaN(valorInput) ? valorInput.toFixed(2) : '0.00';
+                    const descricao = descricaoInput || 'Sem descrição';
+
+                    const item = document.createElement('li');
+                    item.innerHTML = `
+                        <span>${descricao} (${tipoInput === 'entrada' ? '+' : '-'})</span>
+                        <strong>R$ ${valorFormatado}</strong>
+                    `;
+
+                    lista.appendChild(item);
+                    form.reset();
+                    atualizarResumo();
+                } else {
+                    alert('Erro ao salvar transação no banco de dados.');
+                }
+            } catch (error) {
+                console.error('Erro:', error);
+                alert('Falha na conexão com o servidor.');
+            }
+        });
+    </script>
+</body>
+</html>

@@ -46,17 +46,16 @@ async function createTransaction(req, res) {
 function extractAmountFromText(text) {
   if (!text) return null;
 
-  // Procura padrões como "R$ 45,90", "TOTAL: 120,00" ou valores decimais com vírgula/ponto
   const currencyMatches = [
     ...text.matchAll(
-      /(?:R\$\s*|TOTAL\s*:?\s*)(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2}|\d+\.\d{2})/gi
+      /(?:R\$\s*|TOTAL\s*:?\s*|VALOR\s*(?:TOTAL|PAGO)?\s*:?\s*)(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2}|\d+\.\d{2})/gi
     )
   ];
 
   const candidatePool =
     currencyMatches.length > 0
       ? currencyMatches.map((m) => m[1])
-      : [...text.matchAll(/\b(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2})\b/g)].map(
+      : [...text.matchAll(/\b(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2}|\d+\.\d{2})\b/g)].map(
           (m) => m[1]
         );
 
@@ -74,31 +73,84 @@ function extractAmountFromText(text) {
   return Math.max(...parsedValues);
 }
 
+function extractDateFromText(text) {
+  if (!text) return null;
+
+  const brMatch = text.match(/\b(\d{2})[/-](\d{2})[/-](\d{4})\b/);
+  if (brMatch) {
+    const [, day, month, year] = brMatch;
+    return `${year}-${month}-${day}`;
+  }
+
+  const isoMatch = text.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
+  if (isoMatch) {
+    return isoMatch[0];
+  }
+
+  return null;
+}
+
+function extractDescriptionFromText(text, fallbackFilename) {
+  const defaultDesc = `Comprovante - ${fallbackFilename}`;
+  if (!text) return defaultDesc;
+
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length >= 3);
+
+  const candidate = lines.find(
+    (line) =>
+      !/^(comprovante|pix|transferencia|transferência|pagamento|valor|total|data|hora)\b/i.test(line) &&
+      !/^\d+([.,]\d+)?$/.test(line)
+  );
+
+  return candidate ? candidate.slice(0, 80) : defaultDesc;
+}
+
+async function runOcrWithFallback(fileBuffer) {
+  const baseBuffer = await sharp(fileBuffer)
+    .rotate()
+    .resize({ width: 1600, withoutEnlargement: false })
+    .grayscale()
+    .normalize()
+    .png({ compressionLevel: 6 })
+    .toBuffer();
+
+  const primaryResult = await Tesseract.recognize(baseBuffer, 'por', {
+    logger: () => {}
+  });
+  const primaryText = (primaryResult?.data?.text || '').trim();
+
+  if (primaryText.length > 0) {
+    return primaryText;
+  }
+
+  const invertedBuffer = await sharp(baseBuffer).negate().toBuffer();
+  const fallbackResult = await Tesseract.recognize(invertedBuffer, 'por', {
+    logger: () => {}
+  });
+
+  return (fallbackResult?.data?.text || '').trim();
+}
+
 async function processReceipt(req, res) {
   try {
     if (!req.file || !req.file.buffer) {
       return res.status(400).json({ error: 'Nenhuma imagem de comprovante foi enviada.' });
     }
 
-    const processedBuffer = await sharp(req.file.buffer)
-      .rotate()
-      .resize({ width: 1200, withoutEnlargement: true })
-      .grayscale()
-      .png({ compressionLevel: 9 })
-      .toBuffer();
+    const rawText = await runOcrWithFallback(req.file.buffer);
+    console.log('[processReceipt] rawText:', rawText);
 
-    const { data: ocrData } = await Tesseract.recognize(processedBuffer, 'por', {
-      logger: () => {}
-    });
-
-    const rawText = (ocrData && ocrData.text ? ocrData.text : '').trim();
     const extractedAmount = extractAmountFromText(rawText);
+    const extractedDate = extractDateFromText(rawText);
+    const description = extractDescriptionFromText(rawText, req.file.originalname);
 
-    const description = `Comprovante - ${req.file.originalname}`;
     const amount = extractedAmount ?? 0;
     const type = 'despesa';
     const category = 'Outros';
-    const date = new Date().toISOString().split('T')[0];
+    const date = extractedDate || new Date().toISOString().split('T')[0];
 
     const { data: insertedData, error } = await supabase
       .from('transactions')

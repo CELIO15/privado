@@ -3,6 +3,7 @@ const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
+const Tesseract = require('tesseract.js');
 
 const projectRoot = path.basename(__dirname) === 'src'
   ? path.resolve(__dirname, '..')
@@ -61,13 +62,11 @@ const frontendCandidates = [
 ];
 const frontendDir = frontendCandidates.find((dir) => fs.existsSync(dir)) || frontendCandidates[0];
 
-// Upload em memória para receber comprovantes via FormData (campo "receipt")
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 15 * 1024 * 1024 } // 15 MB
+  limits: { fileSize: 15 * 1024 * 1024 }
 });
 
-// Armazenamento em memória caso as rotas de transações não persistam sozinhas
 const memoryTransactions = [];
 
 function setNoCacheHeaders(res) {
@@ -76,17 +75,59 @@ function setNoCacheHeaders(res) {
   res.setHeader('Expires', '0');
 }
 
-// Middlewares globais
+function extractAmountFromText(text) {
+  if (!text) return null;
+  const matches = [...text.matchAll(/(?:R\$\s*)?(\d{1,3}(?:[.\s]\d{3})*,\d{2}|\d+\.\d{2})/g)];
+  if (!matches.length) return null;
+
+  const numbers = matches
+    .map((m) => {
+      const raw = m[1].replace(/\s/g, '');
+      const normalized = raw.includes(',') && raw.includes('.')
+        ? raw.replace(/\./g, '').replace(',', '.')
+        : raw.includes(',')
+          ? raw.replace(',', '.')
+          : raw;
+      return Number(normalized);
+    })
+    .filter((n) => Number.isFinite(n) && n > 0);
+
+  if (!numbers.length) return null;
+  return Math.max(...numbers);
+}
+
+function extractDateFromText(text) {
+  if (!text) return null;
+  const brMatch = text.match(/\b(\d{2})[\/\-](\d{2})[\/\-](\d{4})\b/);
+  if (brMatch) {
+    const [, day, month, year] = brMatch;
+    return `${year}-${month}-${day}`;
+  }
+  const isoMatch = text.match(/\b(\d{4})[\/\-](\d{2})[\/\-](\d{2})\b/);
+  if (isoMatch) {
+    const [, year, month, day] = isoMatch;
+    return `${year}-${month}-${day}`;
+  }
+  return null;
+}
+
+function extractDescriptionFromText(text, fallbackName) {
+  if (!text) return fallbackName || 'Comprovante';
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 3);
+  return lines[0] || fallbackName || 'Comprovante';
+}
+
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 
-// Evita 404 ruidoso de favicon
 app.get('/favicon.ico', (req, res) => {
   res.status(204).end();
 });
 
-// Arquivos estáticos do frontend
 app.use(
   express.static(frontendDir, {
     etag: false,
@@ -98,13 +139,11 @@ app.use(
   })
 );
 
-// Rotas da API (se existirem nos arquivos de rotas)
 if (userRoutes) app.use('/api/users', userRoutes);
 if (transactionRoutes) app.use('/api/transactions', transactionRoutes);
 if (planRoutes) app.use('/api/plans', planRoutes);
 if (subscriptionRoutes) app.use('/api/subscriptions', subscriptionRoutes);
 
-// Fallback seguro para /api/transactions caso transactionRoutes não esteja ativo
 app.get('/api/transactions', (req, res, next) => {
   if (transactionRoutes) return next();
   return res.json(memoryTransactions);
@@ -131,37 +170,56 @@ app.delete('/api/transactions/:id', (req, res, next) => {
   return res.json({ ok: true });
 });
 
-// Endpoint de leitura/escaneamento de comprovante
-function handleReceiptScan(req, res) {
+async function handleReceiptScan(req, res) {
   if (!req.file) {
     return res.status(400).json({ error: 'Nenhum arquivo de comprovante foi enviado.' });
   }
 
-  return res.json({
-    ok: true,
-    fileName: req.file.originalname,
-    mimeType: req.file.mimetype,
-    size: req.file.size,
-    message: 'Comprovante recebido com sucesso.',
-    data: {
-      description: '',
-      amount: null,
-      date: null
+  try {
+    let rawText = '';
+    if (req.file.mimetype && req.file.mimetype.startsWith('image/')) {
+      const { data } = await Tesseract.recognize(req.file.buffer, 'por+eng');
+      rawText = (data?.text || '').trim();
     }
-  });
+
+    const amount = extractAmountFromText(rawText);
+    const date = extractDateFromText(rawText);
+    const description = extractDescriptionFromText(rawText, req.file.originalname);
+
+    return res.json({
+      ok: true,
+      fileName: req.file.originalname,
+      mimeType: req.file.mimetype,
+      size: req.file.size,
+      rawText,
+      message: rawText
+        ? 'Comprovante processado com sucesso.'
+        : 'Comprovante recebido, mas nenhum texto legível foi identificado.',
+      data: {
+        description,
+        amount,
+        date
+      }
+    });
+  } catch (err) {
+    console.error('Erro ao escanear comprovante:', err);
+    return res.status(500).json({
+      ok: false,
+      error: 'Falha ao processar o comprovante.',
+      details: err.message
+    });
+  }
 }
 
 app.post('/api/ocr', upload.single('receipt'), handleReceiptScan);
 app.post('/api/scan-receipt', upload.single('receipt'), handleReceiptScan);
 app.post('/api/receipts/scan', upload.single('receipt'), handleReceiptScan);
 
-// Rota principal servindo o index.html atualizado
 app.get('/', (req, res) => {
   setNoCacheHeaders(res);
   res.sendFile(path.join(frontendDir, 'index.html'));
 });
 
-// Tratamento centralizado de erros (incluindo Multer)
 app.use((err, req, res, next) => {
   if (err instanceof multer.MulterError) {
     return res.status(400).json({ error: `Erro no upload do arquivo: ${err.message}` });

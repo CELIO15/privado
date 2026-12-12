@@ -5,8 +5,18 @@ const fs = require('fs');
 const multer = require('multer');
 const Tesseract = require('tesseract.js');
 
+const projectRoot = process.cwd();
+
 function tryRequireRoute(routeFile) {
-  const resolvedPath = path.join(__dirname, routeFile);
+  const cleanRoute = routeFile.replace(/^\.?\//, '');
+  const candidates = [
+    path.join(__dirname, cleanRoute),
+    path.join(projectRoot, cleanRoute),
+    path.join(projectRoot, 'src', cleanRoute)
+  ];
+
+  const resolvedPath = candidates.find((candidate) => fs.existsSync(candidate)) || candidates[0];
+
   try {
     return require(resolvedPath);
   } catch (err) {
@@ -19,21 +29,17 @@ function tryRequireRoute(routeFile) {
   }
 }
 
-const userRoutes = tryRequireRoute('./routes/userRoutes');
-const transactionRoutes = tryRequireRoute('./routes/transactionRoutes');
-const planRoutes = tryRequireRoute('./routes/planRoutes');
-const subscriptionRoutes = tryRequireRoute('./routes/subscriptionRoutes');
+const userRoutes = tryRequireRoute('routes/userRoutes');
+const transactionRoutes = tryRequireRoute('routes/transactionRoutes');
+const planRoutes = tryRequireRoute('routes/planRoutes');
+const subscriptionRoutes = tryRequireRoute('routes/subscriptionRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-const projectRoot = path.basename(__dirname) === 'src'
-  ? path.resolve(__dirname, '..')
-  : __dirname;
-
 const frontendCandidates = [
-  path.join(__dirname, 'frontend'),
   path.join(projectRoot, 'frontend'),
+  path.join(__dirname, 'frontend'),
   path.join(projectRoot, '..', 'frontend')
 ];
 const frontendDir = frontendCandidates.find((dir) => fs.existsSync(dir)) || frontendCandidates[0];

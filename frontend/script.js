@@ -1,9 +1,9 @@
-const STORAGE_AUTH_KEY = 'meu_financeiro_session';
 const STORAGE_TX_KEY = 'meu_financeiro_transactions';
 const STORAGE_GOALS_KEY = 'meu_financeiro_goals';
 const STORAGE_INSTALLMENTS_KEY = 'meu_financeiro_installments';
 const STORAGE_HIDE_BALANCE_KEY = 'meu_financeiro_hide_balance';
-const STORAGE_AUTH_KEY = 'meu_financeiro_session';
+const AUTH_STORAGE_KEY =
+  typeof STORAGE_AUTH_KEY !== 'undefined' ? STORAGE_AUTH_KEY : 'meu_financeiro_session';
 const API_BASE_URL = window.location.origin;
 
 let transactions = [];
@@ -12,12 +12,12 @@ let installmentPlans = [];
 let isBalanceHidden = localStorage.getItem(STORAGE_HIDE_BALANCE_KEY) === 'true';
 
 function saveSession(userData) {
-  localStorage.setItem(STORAGE_AUTH_KEY, JSON.stringify(userData));
+  localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(userData));
 }
 
 function getSavedSession() {
   try {
-    const raw = localStorage.getItem(STORAGE_AUTH_KEY);
+    const raw = localStorage.getItem(AUTH_STORAGE_KEY);
     return raw ? JSON.parse(raw) : null;
   } catch (e) {
     return null;
@@ -25,7 +25,7 @@ function getSavedSession() {
 }
 
 function clearSession() {
-  localStorage.removeItem(STORAGE_AUTH_KEY);
+  localStorage.removeItem(AUTH_STORAGE_KEY);
 }
 
 function loadLocalTransactions() {
@@ -736,7 +736,7 @@ function renderInstallmentsSection() {
         </div>
         <div>
           <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">PARCELAS RESTANTES</span>
-          <strong>${isFinished ? '0 restantes (Quitado)' : `${remainingInstallments} de${plan.totalInstallments}`}</strong>
+          <strong>${isFinished ? '0 restantes (Quitado)' : `${remainingInstallments} de ${plan.totalInstallments}`}</strong>
         </div>
         <div>
           <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">VALOR QUE RESTA</span>
@@ -908,4 +908,57 @@ function initNavigation() {
     item.addEventListener('click', (event) => {
       event.preventDefault();
       const key =
-        item.getAttribute('data-
+        item.getAttribute('data-section') ||
+        item.getAttribute('data-target') ||
+        item.getAttribute('href')?.replace('#', '') ||
+        item.textContent;
+      switchSection(key);
+    });
+  });
+
+  const activeItem =
+    navItems.find((item) => item.classList.contains('active')) || navItems[0];
+  const initialKey = activeItem
+    ? (
+        activeItem.getAttribute('data-section') ||
+        activeItem.getAttribute('data-target') ||
+        activeItem.getAttribute('href')?.replace('#', '') ||
+        activeItem.textContent
+      )
+    : 'dashboard';
+
+  switchSection(initialKey);
+}
+
+function showMainAppScreen() {
+  const appScreen = document.getElementById('app-screen');
+  if (!appScreen) return;
+  appScreen.style.removeProperty('display');
+  if (getComputedStyle(appScreen).display === 'none') {
+    appScreen.style.display = 'grid';
+  }
+}
+
+function initPage() {
+  loadGoals();
+  loadInstallmentPlans();
+  transactions = loadLocalTransactions();
+  renderTransactionsTable();
+  fetchTransactionsFromApi().then(() => renderTransactionsTable());
+
+  const scanBtn = document.getElementById('scan-receipt-btn');
+  if (scanBtn) {
+    scanBtn.addEventListener('click', handleScanReceiptClick);
+  } else {
+    console.warn('[scan-receipt] botão #scan-receipt-btn não encontrado no DOM');
+  }
+
+  showMainAppScreen();
+  initNavigation();
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initPage);
+} else {
+  initPage();
+}

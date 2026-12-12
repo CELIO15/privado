@@ -805,6 +805,15 @@ async function handleScanReceiptClick() {
   }
 }
 
+function showMainAppScreen() {
+  const appScreen = document.getElementById('app-screen');
+  if (!appScreen) return;
+  appScreen.style.removeProperty('display');
+  if (getComputedStyle(appScreen).display === 'none') {
+    appScreen.style.display = 'block';
+  }
+}
+
 function initPage() {
   loadGoals();
   loadInstallmentPlans();
@@ -818,6 +827,8 @@ function initPage() {
   } else {
     console.warn('[scan-receipt] botão #scan-receipt-btn não encontrado no DOM');
   }
+
+  showMainAppScreen();
 }
 
 if (document.readyState === 'loading') {

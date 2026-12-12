@@ -3,6 +3,7 @@ const STORAGE_TX_KEY = 'meu_financeiro_transactions';
 const STORAGE_GOALS_KEY = 'meu_financeiro_goals';
 const STORAGE_INSTALLMENTS_KEY = 'meu_financeiro_installments';
 const STORAGE_HIDE_BALANCE_KEY = 'meu_financeiro_hide_balance';
+const API_BASE_URL = window.location.origin;
 
 let transactions = [];
 let goals = [];
@@ -26,17 +27,55 @@ function clearSession() {
   localStorage.removeItem(STORAGE_AUTH_KEY);
 }
 
-function loadTransactions() {
+function loadLocalTransactions() {
   try {
     const raw = localStorage.getItem(STORAGE_TX_KEY);
-    transactions = raw ? JSON.parse(raw) : [];
+    return raw ? JSON.parse(raw) : [];
   } catch (e) {
-    transactions = [];
+    return [];
   }
 }
 
 function saveTransactions() {
   localStorage.setItem(STORAGE_TX_KEY, JSON.stringify(transactions));
+}
+
+async function fetchTransactionsFromApi() {
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/transactions`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    const list = Array.isArray(data) ? data : (data.transactions || []);
+    transactions = list;
+    saveTransactions();
+  } catch (err) {
+    console.warn('API de transações indisponível, usando dados locais:', err.message);
+    transactions = loadLocalTransactions();
+  }
+}
+
+async function postTransactionToApi(payload) {
+  const response = await fetch(`${API_BASE_URL}/api/transactions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => ({}));
+    throw new Error(errBody.error || `HTTP ${response.status}`);
+  }
+  const result = await response.json();
+  return result.data || result;
+}
+
+async function deleteTransactionOnApi(id) {
+  const response = await fetch(`${API_BASE_URL}/api/transactions/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => ({}));
+    throw new Error(errBody.error || `HTTP ${response.status}`);
+  }
 }
 
 function loadGoals() {
@@ -241,7 +280,7 @@ function renderBalanceEvolutionChart(list = transactions) {
   const baselineY = svgHeight - padBottom;
   const firstPt = coords[0];
   const lastPt = coords[coords.length - 1];
-  const areaPath = `${linePath} L ${lastPt.x.toFixed(1)} ${baselineY.toFixed(1)} L ${firstPt.x.toFixed(1)} ${baselineY.toFixed(1)} Z`;
+  const areaPath = `${linePath} L${lastPt.x.toFixed(1)} ${baselineY.toFixed(1)} L${firstPt.x.toFixed(1)} ${baselineY.toFixed(1)} Z`;
 
   const circlesSvg = coords
     .map((pt) => {
@@ -404,20 +443,43 @@ function updateSummaryCards(list = transactions) {
   renderBalanceEvolutionChart(list);
 }
 
-function createTransactionEntry({ description, amount, date, type, category, installments = 1 }) {
+async function createTransactionEntry({ description, amount, date, type, category, installments = 1 }) {
   const totalInstallments = Math.max(1, Math.min(60, parseInt(installments, 10) || 1));
   const baseDate = date || new Date().toISOString().split('T')[0];
   const numericAmount = Number(amount) || 0;
 
   if (totalInstallments === 1) {
-    transactions.unshift({
-      id: Date.now() + Math.random(),
+    const payload = {
       description,
       amount: numericAmount,
       date: baseDate,
       type,
-      category
-    });
+      category,
+      installments: 1
+    };
+
+    try {
+      const created = await postTransactionToApi(payload);
+      transactions.unshift({
+        id: created?.id ?? Date.now() + Math.random(),
+        description: created?.description ?? description,
+        amount: Number(created?.amount ?? numericAmount),
+        date: created?.date ?? baseDate,
+        type: created?.type ?? type,
+        category: created?.category ?? category
+      });
+    } catch (err) {
+      console.warn('Falha ao salvar na API, salvando localmente:', err.message);
+      transactions.unshift({
+        id: Date.now() + Math.random(),
+        description,
+        amount: numericAmount,
+        date: baseDate,
+        type,
+        category
+      });
+    }
+
     saveTransactions();
     return;
   }
@@ -443,7 +505,7 @@ function createTransactionEntry({ description, amount, date, type, category, ins
       paid: false
     });
 
-    transactions.unshift({
+    const txObj = {
       id: txId,
       planId,
       description: `${description} (${i + 1}/${totalInstallments})`,
@@ -451,7 +513,23 @@ function createTransactionEntry({ description, amount, date, type, category, ins
       date: installmentDate,
       type,
       category
-    });
+    };
+
+    transactions.unshift(txObj);
+
+    try {
+      const created = await postTransactionToApi({
+        description: txObj.description,
+        amount: txObj.amount,
+        date: txObj.date,
+        type: txObj.type,
+        category: txObj.category,
+        installments: totalInstallments
+      });
+      if (created?.id) txObj.id = created.id;
+    } catch (_) {
+      // mantém localmente se API falhar
+    }
   }
 
   installmentPlans.unshift({
@@ -471,7 +549,7 @@ function createTransactionEntry({ description, amount, date, type, category, ins
   saveInstallmentPlans();
 }
 
-function payNextInstallment(planId) {
+async function payNextInstallment(planId) {
   const plan = installmentPlans.find((p) => p.id === planId);
   if (!plan) return;
 
@@ -495,7 +573,7 @@ function payNextInstallment(planId) {
     existingTx.date = today;
     existingTx.description = `${plan.description} (${plan.paidInstallments}/${plan.totalInstallments} - Pago)`;
   } else {
-    transactions.unshift({
+    const newPaidTx = {
       id: `${plan.id}_paid_${plan.paidInstallments}_${Date.now()}`,
       planId: plan.id,
       description: `${plan.description} (${plan.paidInstallments}/${plan.totalInstallments} - Pago)`,
@@ -503,7 +581,13 @@ function payNextInstallment(planId) {
       date: today,
       type: plan.type || 'expense',
       category: plan.category || 'Outros'
-    });
+    };
+    transactions.unshift(newPaidTx);
+    try {
+      await postTransactionToApi(newPaidTx);
+    } catch (_) {
+      // mantém localmente
+    }
   }
 
   saveInstallmentPlans();
@@ -556,7 +640,7 @@ function renderTransactionsTable() {
     tr.innerHTML = `
       <td>${formatDateBr(item.date)}</td>
       <td>${item.description}</td>
-      <td><span style="display: inline-flex; align-items: center; gap: 6px;">${icon} ${item.category}</span></td>
+      <td><span style="display: inline-flex; align-items: center; gap: 6px;">${icon}${item.category}</span></td>
       <td>${typeLabels[item.type] || item.type}</td>
       <td>${formatCurrency(item.amount, false)}</td>
       <td class="no-print">
@@ -569,11 +653,16 @@ function renderTransactionsTable() {
   });
 
   tbody.querySelectorAll('.delete-tx-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const id = btn.getAttribute('data-id');
       transactions = transactions.filter((t) => String(t.id) !== String(id));
       saveTransactions();
       renderTransactionsTable();
+      try {
+        await deleteTransactionOnApi(id);
+      } catch (err) {
+        console.warn('Erro ao excluir na API:', err.message);
+      }
     });
   });
 }
@@ -626,7 +715,7 @@ function renderInstallmentsSection() {
       <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
         <div>
           <span style="display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 0.8rem;">
-            ${icon} ${plan.category || 'Outros'}
+            ${icon}${plan.category || 'Outros'}
           </span>
           <strong style="display: block; font-size: 1rem; margin-top: 2px;">${plan.description}</strong>
         </div>
@@ -650,32 +739,17 @@ function renderInstallmentsSection() {
         </div>
         <div>
           <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">VALOR QUE RESTA</span>
-          <strong style="color: ${isFinished ? '#86efac' : '#fca5a5'};">
-            ${formatCurrency(remainingAmount, false)}
-          </strong>
+          <strong style="color: ${isFinished ? '#86efac' : '#fca5a5'};">${formatCurrency(remainingAmount, false)}</strong>
         </div>
       </div>
 
-      <div style="display: flex; gap: 8px; margin-top: 4px;" class="no-print">
-        <button
-          type="button"
-          class="btn-primary pay-installment-btn"
-          data-plan-id="${plan.id}"
-          style="flex: 1; padding: 8px 10px; font-size: 0.82rem; ${isFinished ? 'opacity: 0.55; cursor: not-allowed;' : ''}"
-          ${isFinished ? 'disabled' : ''}
-        >
-          ${isFinished ? 'Quitado ✓' : 'Pagar 1 Parcela'}
+      ${!isFinished ? `
+        <button type="button" class="btn-secondary pay-installment-btn" data-plan-id="${plan.id}" style="margin-top: 4px; padding: 7px 12px; font-size: 0.82rem;">
+          Registrar pagamento da próxima parcela
         </button>
-        <button
-          type="button"
-          class="btn-secondary delete-plan-btn"
-          data-plan-id="${plan.id}"
-          style="padding: 8px 10px; font-size: 0.82rem;"
-        >
-          Excluir
-        </button>
-      </div>
+      ` : ''}
     `;
+
     container.appendChild(card);
   });
 
@@ -685,531 +759,69 @@ function renderInstallmentsSection() {
       payNextInstallment(planId);
     });
   });
-
-  container.querySelectorAll('.delete-plan-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const planId = btn.getAttribute('data-plan-id');
-      installmentPlans = installmentPlans.filter((p) => p.id !== planId);
-      transactions = transactions.filter((t) => t.planId !== planId);
-      saveInstallmentPlans();
-      saveTransactions();
-      renderTransactionsTable();
-    });
-  });
 }
 
-function addAmountToGoal(goalId, extraAmount) {
-  const numericExtra = Number(extraAmount);
-  if (Number.isNaN(numericExtra) || numericExtra <= 0) return;
+async function handleScanReceiptClick() {
+  console.info('[scan-receipt] clique disparado em handleScanReceiptClick');
 
-  const goal = goals.find((g) => String(g.id) === String(goalId));
-  if (!goal) return;
-
-  goal.accumulated = Number(((Number(goal.accumulated) || 0) + numericExtra).toFixed(2));
-  saveGoals();
-  renderGoalsList();
-}
-
-function renderGoalsList() {
-  const container = document.getElementById('goals-list');
-  if (!container) return;
-
-  container.innerHTML = '';
-
-  if (goals.length === 0) {
-    container.innerHTML = `<p style="color: var(--text-muted); font-size: 0.9rem;">Nenhuma meta cadastrada ainda.</p>`;
+  const input = document.getElementById('receipt-file-input');
+  const file = input?.files?.[0];
+  if (!file) {
+    console.warn('[scan-receipt] nenhum arquivo selecionado em #receipt-file-input');
+    alert('Selecione um comprovante antes de escanear.');
     return;
   }
 
-  goals.forEach((goal) => {
-    const target = Math.max(0.01, Number(goal.target) || 0);
-    const accumulated = Math.max(0, Number(goal.accumulated) || 0);
-    const remaining = Math.max(0, Number((target - accumulated).toFixed(2)));
-    const rawPct = (accumulated / target) * 100;
-    const progressPct = Math.min(100, Math.max(0, rawPct));
-    const isCompleted = accumulated >= target;
-
-    const card = document.createElement('div');
-    card.className = 'summary-card';
-    card.style.gap = '10px';
-    card.innerHTML = `
-      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-        <span>🎯 META</span>
-        <button type="button" class="btn-secondary delete-goal-btn" data-id="${goal.id}" style="padding: 4px 8px; font-size: 0.75rem;">Excluir</button>
-      </div>
-
-      <strong style="font-size: 1rem;">${goal.title}</strong>
-
-      <div>
-        <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem; margin-bottom: 6px;">
-          <span style="color: var(--text-secondary);">Evolução da meta</span>
-          <strong style="color: ${isCompleted ? '#86efac' : '#93c5fd'};">${rawPct.toFixed(0)}%</strong>
-        </div>
-        <div style="position: relative; width: 100%; height: 12px; background: rgba(255, 255, 255, 0.08); border-radius: 999px; overflow: hidden;">
-          <div style="width: ${progressPct.toFixed(1)}%; height: 100%; background: linear-gradient(90deg, #3b82f6 0%, #8b5cf6 55%, #ec4899 100%); border-radius: 999px; transition: width 0.35s ease;"></div>
-        </div>
-      </div>
-
-      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 0.82rem; padding-top: 4px; border-top: 1px solid var(--border);">
-        <div>
-          <span style="color: var(--text-muted); display: block; font-size: 0.72rem;">ACUMULADO</span>
-          <strong>${formatCurrency(accumulated, false)}</strong>
-        </div>
-        <div>
-          <span style="color: var(--text-muted); display: block; font-size: 0.72rem;">FALTA PARA A META</span>
-          <strong style="color: ${isCompleted ? '#86efac' : '#fca5a5'};">
-            ${isCompleted ? 'Meta atingida ✓' : formatCurrency(remaining, false)}
-          </strong>
-        </div>
-      </div>
-
-      <span style="color: var(--investment); font-size: 0.85rem;">
-        Linha da meta (Alvo): ${formatCurrency(goal.target, false)}
-      </span>
-
-      <div style="display: flex; gap: 6px; margin-top: 2px;" class="no-print">
-        <input
-          type="number"
-          step="0.01"
-          min="0.01"
-          placeholder="Valor (R$)"
-          class="goal-add-input"
-          data-id="${goal.id}"
-          style="flex: 1; min-width: 0; padding: 6px 8px; font-size: 0.82rem;"
-        />
-        <button
-          type="button"
-          class="btn-primary add-goal-value-btn"
-          data-id="${goal.id}"
-          style="padding: 6px 10px; font-size: 0.82rem; white-space: nowrap;"
-        >
-          + Guardar
-        </button>
-      </div>
-    `;
-    container.appendChild(card);
+  console.info('[scan-receipt] arquivo selecionado:', {
+    name: file.name,
+    type: file.type,
+    size: file.size
   });
 
-  container.querySelectorAll('.add-goal-value-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const id = btn.getAttribute('data-id');
-      const input = container.querySelector(`.goal-add-input[data-id="${id}"]`);
-      const val = parseFloat(input?.value || '0');
-      if (Number.isNaN(val) || val <= 0) return;
-      addAmountToGoal(id, val);
+  const formData = new FormData();
+  formData.append('receipt', file);
+
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/scan-receipt`, {
+      method: 'POST',
+      body: formData
     });
-  });
 
-  container.querySelectorAll('.delete-goal-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const id = btn.getAttribute('data-id');
-      goals = goals.filter((g) => String(g.id) !== String(id));
-      saveGoals();
-      renderGoalsList();
-    });
-  });
-}
+    console.info('[scan-receipt] resposta HTTP:', response.status);
 
-function showAppScreen() {
-  const authScreen = document.getElementById('auth-screen');
-  const appScreen = document.getElementById('app-screen');
-  if (authScreen) authScreen.style.display = 'none';
-  if (appScreen) appScreen.style.display = 'grid';
-  renderTransactionsTable();
-  renderGoalsList();
-}
-
-function showAuthScreen() {
-  const authScreen = document.getElementById('auth-screen');
-  const appScreen = document.getElementById('app-screen');
-  const loginForm = document.getElementById('login-form');
-  const registerForm = document.getElementById('register-form');
-
-  if (appScreen) appScreen.style.display = 'none';
-  if (authScreen) authScreen.style.display = 'flex';
-  if (loginForm) loginForm.style.display = 'block';
-  if (registerForm) registerForm.style.display = 'none';
-}
-
-function syncDateInputs() {
-  document.querySelectorAll('input[type="date"]').forEach((input) => {
-    const sync = () => {
-      if (input.value) {
-        input.setAttribute('data-has-value', 'true');
-      } else {
-        input.removeAttribute('data-has-value');
-      }
-    };
-    sync();
-    input.addEventListener('input', sync);
-    input.addEventListener('change', sync);
-  });
-}
-
-function detectCategoryFromText(text) {
-  const lower = text.toLowerCase();
-  if (lower.includes('pet') || lower.includes('cachorro') || lower.includes('gato') || lower.includes('ração') || lower.includes('veterinário')) {
-    return 'Pet';
-  }
-  if (lower.includes('mercado') || lower.includes('lanche') || lower.includes('restaurante') || lower.includes('comida') || lower.includes('almoço') || lower.includes('jantar')) {
-    return 'Alimentação';
-  }
-  if (lower.includes('aluguel') || lower.includes('casa') || lower.includes('obra') || lower.includes('luz') || lower.includes('água') || lower.includes('internet') || lower.includes('condomínio')) {
-    return 'Moradia';
-  }
-  if (lower.includes('gasolina') || lower.includes('combustível') || lower.includes('carro') || lower.includes('uber') || lower.includes('estacionamento') || lower.includes('oficina')) {
-    return 'Veículo';
-  }
-  if (lower.includes('farmácia') || lower.includes('médico') || lower.includes('remédio') || lower.includes('exame') || lower.includes('consulta')) {
-    return 'Saúde';
-  }
-  if (lower.includes('salário') || lower.includes('pagamento') || lower.includes('recebi')) {
-    return 'Salário';
-  }
-  if (lower.includes('investimento') || lower.includes('poupança') || lower.includes('ação') || lower.includes('tesouro')) {
-    return 'Investimentos';
-  }
-  return 'Outros';
-}
-
-function parseVoiceCommand(text) {
-  const lower = text.toLowerCase();
-  let installments = 1;
-
-  const installmentMatch =
-    lower.match(/(?:em\s+|parcelado\s+em\s+|dividido\s+em\s+)?(\d{1,2})\s*(?:vezes|parcelas|x)\b/) ||
-    lower.match(/parcelado\s+em\s+(\d{1,2})\b/);
-
-  let textWithoutInstallment = text;
-  if (installmentMatch) {
-    installments = Math.max(1, Math.min(60, parseInt(installmentMatch[1], 10) || 1));
-    textWithoutInstallment = text.replace(new RegExp(installmentMatch[0], 'i'), ' ');
-  }
-
-  const normalized = textWithoutInstallment.replace(/\./g, '').replace(',', '.');
-  const amountMatch = normalized.match(/(\d+(?:\.\d{1,2})?)/);
-  const amount = amountMatch ? parseFloat(amountMatch[1]) : 0;
-
-  return {
-    amount,
-    installments,
-    category: detectCategoryFromText(text)
-  };
-}
-
-function initVoiceRecorder() {
-  const startBtn = document.getElementById('start-record-btn');
-  const statusEl = document.getElementById('voice-status');
-  const wavesEl = document.getElementById('voice-waves');
-  const resultBox = document.getElementById('voice-result');
-
-  if (resultBox) resultBox.style.display = 'none';
-  if (!startBtn) return;
-
-  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SpeechRecognition && statusEl) {
-    statusEl.textContent = 'Reconhecimento de voz não suportado neste navegador.';
-  }
-
-  let isListening = false;
-  let recognition = null;
-  let lastTranscript = '';
-
-  const resetUi = () => {
-    isListening = false;
-    startBtn.setAttribute('aria-pressed', 'false');
-    if (wavesEl) wavesEl.classList.remove('active');
-  };
-
-  const startListening = () => {
-    const RecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!RecognitionCtor) {
-      if (statusEl) statusEl.textContent = 'Reconhecimento de voz não suportado neste navegador.';
-      return;
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(`HTTP ${response.status} - ${errText}`);
     }
 
-    if (isListening) return;
+    const data = await response.json();
+    console.info('[scan-receipt] payload retornado:', data);
 
-    try {
-      recognition = new RecognitionCtor();
-      recognition.lang = 'pt-BR';
-      recognition.continuous = true;
-      recognition.interimResults = false;
-      recognition.maxAlternatives = 1;
-
-      recognition.onstart = () => {
-        isListening = true;
-        lastTranscript = '';
-        startBtn.setAttribute('aria-pressed', 'true');
-        if (statusEl) statusEl.textContent = 'Ouvindo... Segure o botão e fale.';
-        if (wavesEl) wavesEl.classList.add('active');
-        if (resultBox) resultBox.style.display = 'none';
-      };
-
-      recognition.onresult = (event) => {
-        const results = event.results;
-        if (results && results.length > 0) {
-          const latest = results[results.length - 1];
-          if (latest && latest[0]) {
-            lastTranscript = latest[0].transcript || '';
-          }
-        }
-      };
-
-      recognition.onerror = (event) => {
-        resetUi();
-        recognition = null;
-        if (!statusEl) return;
-
-        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          statusEl.textContent = 'Permissão de microfone negada.';
-        } else if (event.error === 'no-speech') {
-          statusEl.textContent = 'Nenhuma fala detectada. Tente novamente.';
-        } else if (event.error !== 'aborted') {
-          statusEl.textContent = 'Não foi possível capturar o áudio. Tente novamente.';
-        }
-      };
-
-      recognition.onend = () => {
-        const wasListening = isListening;
-        const cleanText = lastTranscript.trim();
-        resetUi();
-        recognition = null;
-        lastTranscript = '';
-
-        if (!wasListening && !cleanText) return;
-
-        if (cleanText) {
-          const parsed = parseVoiceCommand(cleanText);
-          const today = new Date().toISOString().split('T')[0];
-          const isIncome = parsed.category === 'Salário';
-
-          createTransactionEntry({
-            description: cleanText,
-            amount: parsed.amount,
-            date: today,
-            type: isIncome ? 'income' : 'expense',
-            category: parsed.category,
-            installments: parsed.installments
-          });
-
-          renderTransactionsTable();
-          syncDateInputs();
-
-          if (statusEl) {
-            if (parsed.installments > 1) {
-              const perMonth = formatCurrency(parsed.amount / parsed.installments, false);
-              statusEl.textContent = `Parcelado em ${parsed.installments}x de ${perMonth}: "${cleanText}"`;
-            } else {
-              statusEl.textContent = `Adicionado automaticamente: "${cleanText}"`;
-            }
-          }
-        } else if (statusEl) {
-          statusEl.textContent = 'Microfone pronto.';
-        }
-      };
-
-      recognition.start();
-    } catch (err) {
-      resetUi();
-      recognition = null;
-      if (statusEl) statusEl.textContent = 'Não foi possível iniciar o microfone.';
-    }
-  };
-
-  const stopListening = () => {
-    if (!isListening || !recognition) return;
-    try {
-      recognition.stop();
-    } catch (err) {
-      resetUi();
-    }
-  };
-
-  startBtn.addEventListener('touchstart', (e) => {
-    e.preventDefault();
-    startListening();
-  }, { passive: false });
-
-  startBtn.addEventListener('touchend', (e) => {
-    e.preventDefault();
-    stopListening();
-  }, { passive: false });
-
-  startBtn.addEventListener('touchcancel', () => {
-    stopListening();
-  });
-
-  startBtn.addEventListener('mousedown', startListening);
-  startBtn.addEventListener('mouseup', stopListening);
+    await fetchTransactionsFromApi();
+    renderTransactionsTable();
+  } catch (error) {
+    console.error('[scan-receipt] erro no envio/processamento:', error);
+    alert('Erro ao processar o comprovante. Veja os detalhes no Console.');
+  }
 }
 
-function setupEventListeners() {
-  const showRegisterBtn = document.getElementById('show-register-btn');
-  const showLoginBtn = document.getElementById('show-login-btn');
-  const loginForm = document.getElementById('login-form');
-  const registerForm = document.getElementById('register-form');
-  const logoutBtn = document.getElementById('logout-btn');
-
-  if (showRegisterBtn && showLoginBtn && loginForm && registerForm) {
-    showRegisterBtn.addEventListener('click', () => {
-      loginForm.style.display = 'none';
-      registerForm.style.display = 'block';
-    });
-
-    showLoginBtn.addEventListener('click', () => {
-      registerForm.style.display = 'none';
-      loginForm.style.display = 'block';
-    });
-  }
-
-  if (loginForm) {
-    loginForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const email = document.getElementById('login-email')?.value || '';
-      saveSession({ email, loggedAt: Date.now() });
-      showAppScreen();
-    });
-  }
-
-  if (registerForm) {
-    registerForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const name = document.getElementById('reg-name')?.value || '';
-      const email = document.getElementById('reg-email')?.value || '';
-      saveSession({ name, email, loggedAt: Date.now() });
-      showAppScreen();
-    });
-  }
-
-  if (logoutBtn) {
-    logoutBtn.addEventListener('click', () => {
-      clearSession();
-      showAuthScreen();
-    });
-  }
-
-  const toggleBalanceBtn = document.getElementById('toggle-balance-btn');
-  if (toggleBalanceBtn) {
-    toggleBalanceBtn.addEventListener('click', () => {
-      isBalanceHidden = !isBalanceHidden;
-      localStorage.setItem(STORAGE_HIDE_BALANCE_KEY, String(isBalanceHidden));
-      renderTransactionsTable();
-    });
-  }
-
-  const navItems = document.querySelectorAll('.nav-item');
-  navItems.forEach((item) => {
-    item.addEventListener('click', () => {
-      navItems.forEach((nav) => nav.classList.remove('active'));
-      item.classList.add('active');
-
-      const targetId = item.getAttribute('data-section');
-      document.querySelectorAll('.app-section').forEach((sec) => {
-        sec.style.display = 'none';
-      });
-
-      const targetSec = document.getElementById(targetId);
-      if (targetSec) targetSec.style.display = 'flex';
-    });
-  });
-
-  const txForm = document.getElementById('transaction-form');
-  if (txForm) {
-    txForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const description = document.getElementById('description')?.value.trim() || '';
-      const amount = parseFloat(document.getElementById('amount')?.value || '0');
-      const date = document.getElementById('date')?.value || '';
-      const type = document.getElementById('type')?.value || 'expense';
-      const category = document.getElementById('category')?.value || 'Outros';
-      const installments = parseInt(document.getElementById('installments')?.value || '1', 10) || 1;
-
-      if (!description || Number.isNaN(amount)) return;
-
-      createTransactionEntry({
-        description,
-        amount,
-        date,
-        type,
-        category,
-        installments
-      });
-
-      renderTransactionsTable();
-      txForm.reset();
-      syncDateInputs();
-    });
-  }
-
-  const goalForm = document.getElementById('goal-form');
-  if (goalForm) {
-    goalForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const title = document.getElementById('goal-title')?.value.trim() || '';
-      const target = parseFloat(document.getElementById('goal-target')?.value || '0');
-
-      if (!title || Number.isNaN(target) || target <= 0) return;
-
-      goals.unshift({
-        id: Date.now(),
-        title,
-        target,
-        accumulated: 0
-      });
-
-      saveGoals();
-      renderGoalsList();
-      goalForm.reset();
-    });
-  }
-
-  const filterStart = document.getElementById('filter-start-date');
-  const filterEnd = document.getElementById('filter-end-date');
-  const clearFilterBtn = document.getElementById('clear-filter-btn');
-  const printReportBtn = document.getElementById('print-report-btn');
-
-  if (filterStart) filterStart.addEventListener('change', renderTransactionsTable);
-  if (filterEnd) filterEnd.addEventListener('change', renderTransactionsTable);
-
-  if (clearFilterBtn) {
-    clearFilterBtn.addEventListener('click', () => {
-      if (filterStart) filterStart.value = '';
-      if (filterEnd) filterEnd.value = '';
-      syncDateInputs();
-      renderTransactionsTable();
-    });
-  }
-
-  if (printReportBtn) {
-    printReportBtn.addEventListener('click', () => {
-      window.print();
-    });
-  }
-
-  const copyPixBtn = document.getElementById('copy-pix-btn');
-  const pixInput = document.getElementById('pix-key-input');
-  if (copyPixBtn && pixInput) {
-    copyPixBtn.addEventListener('click', () => {
-      pixInput.select();
-      navigator.clipboard?.writeText(pixInput.value).catch(() => {});
-    });
-  }
-
-  initVoiceRecorder();
-  syncDateInputs();
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-  loadTransactions();
+function initPage() {
   loadGoals();
   loadInstallmentPlans();
-  setupEventListeners();
+  transactions = loadLocalTransactions();
+  renderTransactionsTable();
+  fetchTransactionsFromApi().then(() => renderTransactionsTable());
 
-  const savedSession = getSavedSession();
-  if (savedSession) {
-    showAppScreen();
+  const scanBtn = document.getElementById('scan-receipt-btn');
+  if (scanBtn) {
+    scanBtn.addEventListener('click', handleScanReceiptClick);
   } else {
-    showAuthScreen();
+    console.warn('[scan-receipt] botão #scan-receipt-btn não encontrado no DOM');
   }
-});
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initPage);
+} else {
+  initPage();
+}

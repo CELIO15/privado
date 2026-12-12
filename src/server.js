@@ -4,24 +4,36 @@ const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
 
-function resolveRoutePath(routeFile) {
-  const cleanName = routeFile.replace(/^\.\/+/, '');
-  const candidates = [
-    path.resolve(__dirname, cleanName),
-    path.resolve(__dirname, '..', cleanName)
-  ];
-
+function findExistingPath(candidates) {
   for (const candidate of candidates) {
+    const normalized = path.normalize(candidate);
     if (
-      fs.existsSync(candidate) ||
-      fs.existsSync(`${candidate}.js`) ||
-      fs.existsSync(path.join(candidate, 'index.js'))
+      fs.existsSync(normalized) ||
+      fs.existsSync(`${normalized}.js`) ||
+      fs.existsSync(path.join(normalized, 'index.js'))
     ) {
-      return candidate;
+      return normalized;
     }
   }
+  return path.normalize(candidates[0]);
+}
 
-  return path.resolve(__dirname, cleanName);
+function resolveRoutePath(routeFile) {
+  const cleanName = routeFile
+    .replace(/^\.\/+/, '')
+    .replace(/^src\/+/i, '');
+
+  const projectRoot = path.basename(__dirname) === 'src'
+    ? path.resolve(__dirname, '..')
+    : __dirname;
+
+  const candidates = [
+    path.join(__dirname, cleanName),
+    path.join(projectRoot, 'src', cleanName),
+    path.join(projectRoot, cleanName)
+  ];
+
+  return findExistingPath(candidates);
 }
 
 function tryRequireRoute(routeFile) {
@@ -46,13 +58,15 @@ const subscriptionRoutes = tryRequireRoute('./routes/subscriptionRoutes');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// Localiza a pasta frontend independentemente de o server.js estar em src/ ou na raiz
-const frontendCandidates = [
-  path.resolve(__dirname, '../frontend'),
-  path.resolve(__dirname, 'frontend'),
-  path.resolve(__dirname, '../../frontend')
-];
-const frontendDir = frontendCandidates.find((dir) => fs.existsSync(dir)) || frontendCandidates[0];
+const projectRoot = path.basename(__dirname) === 'src'
+  ? path.resolve(__dirname, '..')
+  : __dirname;
+
+const frontendDir = findExistingPath([
+  path.join(projectRoot, 'frontend'),
+  path.join(__dirname, 'frontend'),
+  path.join(__dirname, '../frontend')
+]);
 
 // Upload em memória para receber comprovantes via FormData (campo "receipt")
 const upload = multer({

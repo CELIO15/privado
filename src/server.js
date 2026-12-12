@@ -1,15 +1,32 @@
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
+const fs = require('fs');
 const multer = require('multer');
 
-function resolveRoutePath(routePath) {
-  if (path.isAbsolute(routePath)) return routePath;
-  return path.resolve(__dirname, routePath);
+function resolveRoutePath(routeFile) {
+  const cleanName = routeFile.replace(/^\.\/+/, '');
+  const candidates = [
+    path.resolve(__dirname, cleanName),
+    path.resolve(__dirname, '..', cleanName),
+    path.resolve(__dirname, '..', 'src', cleanName)
+  ];
+
+  for (const candidate of candidates) {
+    if (
+      fs.existsSync(candidate) ||
+      fs.existsSync(`${candidate}.js`) ||
+      fs.existsSync(path.join(candidate, 'index.js'))
+    ) {
+      return candidate;
+    }
+  }
+
+  return path.resolve(__dirname, cleanName);
 }
 
-function tryRequireRoute(routePath) {
-  const resolvedPath = resolveRoutePath(routePath);
+function tryRequireRoute(routeFile) {
+  const resolvedPath = resolveRoutePath(routeFile);
   try {
     return require(resolvedPath);
   } catch (err) {
@@ -30,8 +47,13 @@ const subscriptionRoutes = tryRequireRoute('./routes/subscriptionRoutes');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// server.js está em src/ e o frontend está em ../frontend
-const frontendDir = path.resolve(__dirname, '../frontend');
+// Localiza a pasta frontend independentemente de o server.js estar em src/ ou na raiz
+const frontendCandidates = [
+  path.resolve(__dirname, '../frontend'),
+  path.resolve(__dirname, 'frontend'),
+  path.resolve(__dirname, '../../frontend')
+];
+const frontendDir = frontendCandidates.find((dir) => fs.existsSync(dir)) || frontendCandidates[0];
 
 // Upload em memória para receber comprovantes via FormData (campo "receipt")
 const upload = multer({

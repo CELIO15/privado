@@ -8,8 +8,7 @@ function resolveRoutePath(routeFile) {
   const cleanName = routeFile.replace(/^\.\/+/, '');
   const candidates = [
     path.resolve(__dirname, cleanName),
-    path.resolve(__dirname, '..', cleanName),
-    path.resolve(__dirname, '..', 'src', cleanName)
+    path.resolve(__dirname, '..', cleanName)
   ];
 
   for (const candidate of candidates) {

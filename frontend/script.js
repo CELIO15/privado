@@ -3,6 +3,7 @@ const STORAGE_TX_KEY = 'meu_financeiro_transactions';
 const STORAGE_GOALS_KEY = 'meu_financeiro_goals';
 const STORAGE_INSTALLMENTS_KEY = 'meu_financeiro_installments';
 const STORAGE_HIDE_BALANCE_KEY = 'meu_financeiro_hide_balance';
+const STORAGE_AUTH_KEY = 'meu_financeiro_session';
 const API_BASE_URL = window.location.origin;
 
 let transactions = [];
@@ -735,7 +736,7 @@ function renderInstallmentsSection() {
         </div>
         <div>
           <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">PARCELAS RESTANTES</span>
-          <strong>${isFinished ? '0 restantes (Quitado)' : `${remainingInstallments} de ${plan.totalInstallments}`}</strong>
+          <strong>${isFinished ? '0 restantes (Quitado)' : `${remainingInstallments} de${plan.totalInstallments}`}</strong>
         </div>
         <div>
           <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">VALOR QUE RESTA</span>
@@ -805,34 +806,106 @@ async function handleScanReceiptClick() {
   }
 }
 
-function showMainAppScreen() {
-  const appScreen = document.getElementById('app-screen');
-  if (!appScreen) return;
-  appScreen.style.removeProperty('display');
-  if (getComputedStyle(appScreen).display === 'none') {
-    appScreen.style.display = 'block';
+function normalizeSectionKey(raw) {
+  const clean = (raw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+
+  if (clean.includes('dashboard') || clean === 'inicio' || clean === 'resumo') return 'dashboard';
+  if (clean.includes('lancamento') || clean.includes('transac')) return 'transactions';
+  if (clean.includes('parcel')) return 'installments';
+  if (clean.includes('meta')) return 'goals';
+  if (clean.includes('plano')) return 'plans';
+  return clean;
+}
+
+function getAllSections() {
+  return Array.from(document.querySelectorAll('.app-section, [data-section], section[id$="-section"]'));
+}
+
+function resolveSectionElement(key) {
+  const candidates = [
+    `${key}-section`,
+    `section-${key}`,
+    key
+  ];
+
+  for (const id of candidates) {
+    const el = document.getElementById(id);
+    if (el) return el;
+  }
+
+  const byAttr = document.querySelector(`[data-section="${key}"]`);
+  if (byAttr) return byAttr;
+
+  const sections = getAllSections();
+  return sections.find((sec) => {
+    const secId = (sec.id || '').toLowerCase();
+    const secData = (sec.getAttribute('data-section') || '').toLowerCase();
+    return secId.includes(key) || secData.includes(key);
+  }) || null;
+}
+
+function switchSection(targetKey) {
+  const key = normalizeSectionKey(targetKey);
+  if (!key) return;
+
+  const navItems = Array.from(document.querySelectorAll('.nav-item, .sidebar-nav button, .sidebar-nav a'));
+  navItems.forEach((item) => {
+    const itemKey = normalizeSectionKey(
+      item.getAttribute('data-section') ||
+      item.getAttribute('data-target') ||
+      item.getAttribute('href')?.replace('#', '') ||
+      item.textContent
+    );
+    item.classList.toggle('active', itemKey === key);
+  });
+
+  const sections = getAllSections();
+  const targetSection = resolveSectionElement(key);
+
+  if (sections.length > 0) {
+    sections.forEach((sec) => {
+      if (targetSection) {
+        const isMatch = sec === targetSection;
+        sec.style.display = isMatch ? 'flex' : 'none';
+        sec.classList.toggle('active', isMatch);
+      } else {
+        const secId = normalizeSectionKey(sec.id || sec.getAttribute('data-section') || '');
+        const isMatch = secId === key;
+        sec.style.display = isMatch ? 'flex' : 'none';
+        sec.classList.toggle('active', isMatch);
+      }
+    });
+  }
+
+  const titleMap = {
+    dashboard: 'Dashboard',
+    transactions: 'Lançamentos',
+    installments: 'Parcelados',
+    goals: 'Metas',
+    plans: 'Planos'
+  };
+
+  const topbarTitle = document.querySelector('.topbar h1');
+  if (topbarTitle && titleMap[key]) {
+    topbarTitle.textContent = titleMap[key];
+  }
+
+  if (key === 'dashboard' || key === 'transactions') {
+    renderTransactionsTable();
+  }
+  if (key === 'installments') {
+    renderInstallmentsSection();
   }
 }
 
-function initPage() {
-  loadGoals();
-  loadInstallmentPlans();
-  transactions = loadLocalTransactions();
-  renderTransactionsTable();
-  fetchTransactionsFromApi().then(() => renderTransactionsTable());
-
-  const scanBtn = document.getElementById('scan-receipt-btn');
-  if (scanBtn) {
-    scanBtn.addEventListener('click', handleScanReceiptClick);
-  } else {
-    console.warn('[scan-receipt] botão #scan-receipt-btn não encontrado no DOM');
-  }
-
-  showMainAppScreen();
-}
-
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initPage);
-} else {
-  initPage();
-}
+function initNavigation() {
+  const navItems = Array.from(document.querySelectorAll('.nav-item, .sidebar-nav button, .sidebar-nav a'));
+  navItems.forEach((item) => {
+    item.addEventListener('click', (event) => {
+      event.preventDefault();
+      const key =
+        item.getAttribute('data-

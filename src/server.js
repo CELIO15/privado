@@ -4,7 +4,20 @@ const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
 
-function findExistingPath(candidates) {
+const projectRoot = path.basename(__dirname) === 'src'
+  ? path.resolve(__dirname, '..')
+  : __dirname;
+
+function resolveRoutePath(routeFile) {
+  const cleanName = routeFile
+    .replace(/^\.\/+/, '')
+    .replace(/^src\/+/i, '');
+
+  const candidates = [
+    path.join(projectRoot, 'src', cleanName),
+    path.join(projectRoot, cleanName)
+  ];
+
   for (const candidate of candidates) {
     const normalized = path.normalize(candidate);
     if (
@@ -15,25 +28,8 @@ function findExistingPath(candidates) {
       return normalized;
     }
   }
-  return path.normalize(candidates[0]);
-}
 
-function resolveRoutePath(routeFile) {
-  const cleanName = routeFile
-    .replace(/^\.\/+/, '')
-    .replace(/^src\/+/i, '');
-
-  const projectRoot = path.basename(__dirname) === 'src'
-    ? path.resolve(__dirname, '..')
-    : __dirname;
-
-  const candidates = [
-    path.join(__dirname, cleanName),
-    path.join(projectRoot, 'src', cleanName),
-    path.join(projectRoot, cleanName)
-  ];
-
-  return findExistingPath(candidates);
+  return path.normalize(path.join(projectRoot, cleanName));
 }
 
 function tryRequireRoute(routeFile) {
@@ -58,15 +54,12 @@ const subscriptionRoutes = tryRequireRoute('./routes/subscriptionRoutes');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-const projectRoot = path.basename(__dirname) === 'src'
-  ? path.resolve(__dirname, '..')
-  : __dirname;
-
-const frontendDir = findExistingPath([
+const frontendCandidates = [
   path.join(projectRoot, 'frontend'),
   path.join(__dirname, 'frontend'),
-  path.join(__dirname, '../frontend')
-]);
+  path.join(projectRoot, '..', 'frontend')
+];
+const frontendDir = frontendCandidates.find((dir) => fs.existsSync(dir)) || frontendCandidates[0];
 
 // Upload em memória para receber comprovantes via FormData (campo "receipt")
 const upload = multer({

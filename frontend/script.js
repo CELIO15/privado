@@ -1,790 +1,1511 @@
-/* ==========================================================================
-   VARIÁVEIS E CONFIGURAÇÕES GLOBAIS
-   ========================================================================== */
-:root {
-  --bg-top: #020510;
-  --bg-mid: #040b1f;
-  --bg-bottom: #071533;
-  --surface: #091836;
-  --surface-elevated: #0e224b;
-  --border: rgba(110, 168, 255, 0.24);
-  --text-primary: #f5f9ff;
-  --text-secondary: #b7cef5;
-  --text-muted: #7c9ed4;
-  --accent: #2563eb;
-  --accent-hover: #3b82f6;
-  --income: #10b981;
-  --expense: #ef4444;
-  --investment: #38bdf8;
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
+const STORAGE_TX_KEY = 'meu_financeiro_transactions';
+const STORAGE_GOALS_KEY = 'meu_financeiro_goals';
+const STORAGE_INSTALLMENTS_KEY = 'meu_financeiro_installments';
+const STORAGE_HIDE_BALANCE_KEY = 'meu_financeiro_hide_balance';
+const AUTH_STORAGE_KEY =
+  typeof STORAGE_AUTH_KEY !== 'undefined' ? STORAGE_AUTH_KEY : 'meu_financeiro_session';
+const API_BASE_URL = window.location.origin;
+
+let transactions = [];
+let goals = [];
+let installmentPlans = [];
+let isBalanceHidden = localStorage.getItem(STORAGE_HIDE_BALANCE_KEY) === 'true';
+
+let speechRecognitionInstance = null;
+let isRecordingVoice = false;
+let lastRecognizedVoiceText = '';
+
+function saveSession(userData) {
+  localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(userData));
 }
 
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
-}
-
-html,
-body {
-  min-height: 100%;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-  color: var(--text-primary);
-  background: linear-gradient(180deg, var(--bg-top) 0%, var(--bg-mid) 52%, var(--bg-bottom) 100%);
-  background-attachment: fixed;
-  overflow-x: hidden;
-  position: relative;
-}
-
-/* Camada 0: Céu estrelado e múltiplas estrelas cadentes no fundo */
-body::before,
-body::after {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-}
-
-body::before {
-  background-image:
-    radial-gradient(1.5px 1.5px at 6% 10%, rgba(255, 255, 255, 0.9), transparent),
-    radial-gradient(1px 1px at 14% 28%, rgba(255, 255, 255, 0.7), transparent),
-    radial-gradient(2px 2px at 22% 15%, rgba(215, 238, 255, 0.95), transparent),
-    radial-gradient(1.2px 1.2px at 29% 46%, rgba(255, 255, 255, 0.65), transparent),
-    radial-gradient(1.5px 1.5px at 37% 20%, rgba(255, 255, 255, 0.85), transparent),
-    radial-gradient(1px 1px at 44% 64%, rgba(255, 255, 255, 0.6), transparent),
-    radial-gradient(2px 2px at 52% 12%, rgba(225, 244, 255, 0.9), transparent),
-    radial-gradient(1.2px 1.2px at 60% 34%, rgba(255, 255, 255, 0.75), transparent),
-    radial-gradient(1.5px 1.5px at 68% 18%, rgba(255, 255, 255, 0.85), transparent),
-    radial-gradient(1px 1px at 75% 52%, rgba(255, 255, 255, 0.65), transparent),
-    radial-gradient(2px 2px at 83% 24%, rgba(220, 240, 255, 0.92), transparent),
-    radial-gradient(1.2px 1.2px at 90% 40%, rgba(255, 255, 255, 0.7), transparent),
-    radial-gradient(1.5px 1.5px at 95% 68%, rgba(255, 255, 255, 0.8), transparent),
-    radial-gradient(1px 1px at 11% 76%, rgba(255, 255, 255, 0.6), transparent),
-    radial-gradient(1.5px 1.5px at 26% 84%, rgba(255, 255, 255, 0.75), transparent),
-    radial-gradient(1px 1px at 41% 88%, rgba(255, 255, 255, 0.55), transparent),
-    radial-gradient(1.5px 1.5px at 59% 79%, rgba(255, 255, 255, 0.75), transparent),
-    radial-gradient(1px 1px at 77% 86%, rgba(255, 255, 255, 0.6), transparent),
-    radial-gradient(1.5px 1.5px at 89% 90%, rgba(255, 255, 255, 0.7), transparent);
-  animation: starTwinkle 4.5s ease-in-out infinite alternate;
-}
-
-body::after {
-  width: 160px;
-  height: 2px;
-  inset: auto;
-  top: 12%;
-  left: -180px;
-  background: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(186, 230, 253, 0.95), #ffffff);
-  box-shadow: 0 0 12px rgba(147, 197, 253, 0.95);
-  transform: rotate(22deg);
-  animation: shootingStarMain 6.5s linear infinite;
-}
-
-@keyframes starTwinkle {
-  0% { opacity: 0.6; }
-  100% { opacity: 1; }
-}
-
-@keyframes shootingStarMain {
-  0% {
-    transform: translate3d(0, 0, 0) rotate(22deg);
-    opacity: 0;
-  }
-  5% { opacity: 1; }
-  20% {
-    transform: translate3d(115vw, 38vh, 0) rotate(22deg);
-    opacity: 0;
-  }
-  100% {
-    transform: translate3d(115vw, 38vh, 0) rotate(22deg);
-    opacity: 0;
+function getSavedSession() {
+  try {
+    const raw = localStorage.getItem(AUTH_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
   }
 }
 
-/* Camada 1: Elevação dos contêineres acima do fundo */
-.auth-container,
-.app-container,
-.sidebar,
-.main-content,
-.app-section,
-.card,
-.summary-card,
-.dashboard-quick-voice,
-.voice-result-box,
-.plan-card,
-.alert-banner {
-  position: relative;
-  z-index: 1;
-}
-
-/* ==========================================================================
-   TELA DE AUTENTICAÇÃO
-   ========================================================================== */
-.auth-container {
-  min-height: 100vh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
-.auth-card {
-  width: 100%;
-  max-width: 410px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: 28px;
-  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.6);
-  position: relative;
-  z-index: 1;
-}
-
-.auth-card h1 {
-  font-size: 1.5rem;
-  margin-bottom: 8px;
-}
-
-.auth-card p {
-  color: var(--text-secondary);
-  font-size: 0.92rem;
-  margin-bottom: 20px;
-}
-
-/* ==========================================================================
-   LAYOUT PRINCIPAL E BARRA LATERAL (ESTRUTURA CORRIGIDA)
-   ========================================================================== */
-.app-container {
-  min-height: 100vh;
-  display: grid;
-  grid-template-columns: 245px minmax(0, 1fr);
-  width: 100%;
-  align-items: start;
-}
-
-.sidebar {
-  position: sticky;
-  top: 0;
-  z-index: 20;
-  height: 100vh;
-  min-height: 100vh;
-  overflow-y: auto;
-  width: 245px;
-  min-width: 245px;
-  background: #040c1f;
-  border-right: 1px solid var(--border);
-  padding: 22px 16px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 24px;
-  visibility: visible;
-  opacity: 1;
-}
-
-.sidebar-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 24px;
-}
-
-.sidebar-header h2 {
-  font-size: 1rem;
-  letter-spacing: 0.04em;
-}
-
-.plan-badge {
-  font-size: 0.72rem;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: rgba(37, 99, 235, 0.28);
-  border: 1px solid rgba(110, 168, 255, 0.38);
-  color: var(--text-primary);
-}
-
-.sidebar-nav {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.nav-item {
-  width: 100%;
-  text-align: left;
-  padding: 11px 14px;
-  border-radius: var(--radius-sm);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 0.92rem;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.nav-item:hover,
-.nav-item.active {
-  background: rgba(37, 99, 235, 0.24);
-  border-color: rgba(110, 168, 255, 0.35);
-  color: var(--text-primary);
-}
-
-.sidebar-footer {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.main-content {
-  min-width: 0;
-  width: 100%;
-  padding: 24px 28px;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-  background: transparent;
-  overflow-x: clip;
-}
-
-.topbar h1 {
-  font-size: 1.65rem;
-  font-weight: 700;
-}
-
-.app-section {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-/* ==========================================================================
-   BARRA DE VOZ
-   ========================================================================== */
-.dashboard-quick-voice {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 14px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.voice-compact-bar {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-
-.voice-inline-trigger {
-  width: 44px;
-  height: 44px;
-  min-width: 44px;
-  border-radius: 50%;
-  border: 1px solid rgba(147, 197, 253, 0.45);
-  background: linear-gradient(135deg, #2563eb, #1d4ed8);
-  color: #ffffff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  box-shadow: 0 6px 18px rgba(29, 78, 216, 0.45);
-  transition: transform 0.18s ease, box-shadow 0.18s ease;
-}
-
-.voice-inline-trigger:hover {
-  transform: scale(1.05);
-  box-shadow: 0 8px 22px rgba(37, 99, 235, 0.6);
-}
-
-.voice-inline-trigger svg {
-  width: 20px;
-  height: 20px;
-}
-
-.voice-waves {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 18px;
-}
-
-.voice-waves span {
-  width: 3px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--text-muted);
-  transition: height 0.2s ease, background 0.2s ease;
-}
-
-.voice-waves.active span {
-  background: #60a5fa;
-  animation: wavePulse 0.8s ease-in-out infinite;
-}
-
-.voice-waves.active span:nth-child(2) { animation-delay: 0.12s; }
-.voice-waves.active span:nth-child(3) { animation-delay: 0.24s; }
-.voice-waves.active span:nth-child(4) { animation-delay: 0.36s; }
-.voice-waves.active span:nth-child(5) { animation-delay: 0.48s; }
-
-@keyframes wavePulse {
-  0%, 100% { height: 5px; }
-  50% { height: 18px; }
-}
-
-.voice-status-inline {
-  font-size: 0.9rem;
-  color: var(--text-secondary);
-}
-
-.voice-result-box {
-  background: var(--surface-elevated);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 12px 14px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.voice-actions {
-  display: flex;
-  gap: 8px;
-}
-
-/* ==========================================================================
-   CARTÕES DE RESUMO E SEÇÕES
-   ========================================================================== */
-.summary-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-}
-
-.summary-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-
-.summary-card span {
-  font-size: 0.75rem;
-  letter-spacing: 0.06em;
-  color: var(--text-secondary);
-  font-weight: 600;
-}
-
-.summary-card strong {
-  font-size: 1.35rem;
-  color: var(--text-primary);
-}
-
-.summary-card.income strong { color: var(--income); }
-.summary-card.expense strong { color: var(--expense); }
-.summary-card.investment strong { color: var(--investment); }
-
-.card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 20px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.card h2 {
-  font-size: 1.15rem;
-  margin-bottom: 16px;
-}
-
-.card h3 {
-  font-size: 1rem;
-  margin-bottom: 12px;
-}
-
-.chart-wrapper {
-  position: relative;
-  min-height: 240px;
-}
-
-/* ==========================================================================
-   FORMULÁRIOS, BOTÕES E TABELAS
-   ========================================================================== */
-.form-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
-  gap: 14px;
-  margin-bottom: 16px;
-}
-
-.form-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-.form-group label {
-  font-size: 0.85rem;
-  color: var(--text-secondary);
-}
-
-input,
-select {
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: #051026;
-  color: var(--text-primary);
-  font-size: 0.92rem;
-}
-
-input::placeholder {
-  color: var(--text-muted);
-}
-
-input[type="date"]:not([data-has-value="true"])::-webkit-datetime-edit {
-  color: transparent;
-}
-
-input[type="date"]:not([data-has-value="true"]):focus::-webkit-datetime-edit {
-  color: var(--text-primary);
-}
-
-.btn-primary,
-.btn-secondary,
-.scan-receipt-btn {
-  padding: 10px 16px;
-  border-radius: var(--radius-sm);
-  font-size: 0.9rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  max-width: 100%;
-}
-
-.btn-primary {
-  background: var(--accent);
-  border: 1px solid rgba(147, 197, 253, 0.35);
-  color: #ffffff;
-}
-
-.btn-primary:hover {
-  background: var(--accent-hover);
-}
-
-.btn-secondary {
-  background: #0d234d;
-  border: 1px solid var(--border);
-  color: var(--text-primary);
-}
-
-.btn-secondary:hover {
-  background: #143470;
-}
-
-.receipt-scanner-box {
-  margin-top: 18px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.scan-receipt-btn {
-  background: rgba(16, 185, 129, 0.16);
-  border: 1px solid rgba(16, 185, 129, 0.45);
-  color: #a7f3d0;
-}
-
-.section-header-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-  margin-bottom: 14px;
-}
-
-.section-header-row h2 {
-  margin-bottom: 0;
-}
-
-.filter-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.filter-controls input[type="date"] {
-  width: auto;
-  min-width: 135px;
-  max-width: 100%;
-}
-
-.table-responsive {
-  width: 100%;
-  max-width: 100%;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-}
-
-table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-th,
-td {
-  padding: 11px 12px;
-  text-align: left;
-  border-bottom: 1px solid var(--border);
-  font-size: 0.9rem;
-}
-
-th {
-  color: var(--text-secondary);
-  font-size: 0.78rem;
-  letter-spacing: 0.05em;
-}
-
-.goal-form,
-.trial-form {
-  display: flex;
-  gap: 12px;
-  align-items: flex-end;
-  flex-wrap: wrap;
-}
-
-.goals-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 14px;
-}
-
-.plan-options {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
-  margin-bottom: 18px;
-}
-
-.plan-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 14px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--surface-elevated);
-  cursor: pointer;
-}
-
-.plan-card input[type="radio"] {
-  width: auto;
-}
-
-.pix-box {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 16px 0;
-}
-
-.pix-actions {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-hr {
-  border: none;
-  border-top: 1px solid var(--border);
-  margin: 18px 0;
-}
-
-.alert-banner {
-  padding: 12px 16px;
-  border-radius: var(--radius-sm);
-  background: #3b1118;
-  border: 1px solid rgba(239, 68, 68, 0.5);
-  color: #fecaca;
-}
-
-/* ==========================================================================
-   RESPONSIVIDADE (TABLETS E TELAS MÉDIAS)
-   ========================================================================== */
-@media (max-width: 900px) {
-  .app-container {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .sidebar {
-    position: sticky;
-    top: 0;
-    z-index: 20;
-    width: 100%;
-    min-width: 100%;
-    height: auto;
-    min-height: auto;
-    max-height: none;
-    overflow-y: visible;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-    padding: 14px 16px;
-    gap: 12px;
-  }
-
-  .sidebar-header {
-    margin-bottom: 4px;
-  }
-
-  .sidebar-nav {
-    flex-direction: row;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .nav-item {
-    width: auto;
-    flex: 1 1 auto;
-    text-align: center;
-    padding: 9px 12px;
-  }
-
-  .summary-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+function clearSession() {
+  localStorage.removeItem(AUTH_STORAGE_KEY);
+}
+
+function loadLocalTransactions() {
+  try {
+    const raw = localStorage.getItem(STORAGE_TX_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch (e) {
+    return [];
   }
 }
 
-/* ==========================================================================
-   RESPONSIVIDADE (CELULARES)
-   ========================================================================== */
-@media (max-width: 600px) {
-  .main-content {
-    padding: 14px 12px;
-    gap: 14px;
-  }
+function saveTransactions() {
+  localStorage.setItem(STORAGE_TX_KEY, JSON.stringify(transactions));
+}
 
-  .topbar h1 {
-    font-size: 1.35rem;
-  }
-
-  .card {
-    padding: 14px 12px;
-  }
-
-  .section-header-row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 10px;
-  }
-
-  .filter-controls {
-    width: 100%;
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .filter-controls input[type="date"],
-  .filter-controls button {
-    width: 100%;
-    min-width: 0;
-  }
-
-  #transactions-section .table-responsive {
-    overflow-x: visible;
-  }
-
-  #transactions-section table,
-  #transactions-section thead,
-  #transactions-section tbody,
-  #transactions-section tr,
-  #transactions-section th,
-  #transactions-section td {
-    display: block;
-    width: 100%;
-  }
-
-  #transactions-section thead {
-    display: none;
-  }
-
-  #transactions-section tr {
-    background: var(--surface-elevated);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    padding: 10px 12px;
-    margin-bottom: 10px;
-  }
-
-  #transactions-section td {
-    padding: 5px 0;
-    border-bottom: none;
-    font-size: 0.86rem;
-    word-break: break-word;
-  }
-
-  #transactions-section td:last-child {
-    padding-top: 8px;
-    margin-top: 4px;
-    border-top: 1px solid var(--border);
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
+async function fetchTransactionsFromApi() {
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/transactions`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    const list = Array.isArray(data) ? data : (data.transactions || []);
+    transactions = list;
+    saveTransactions();
+  } catch (err) {
+    console.warn('API de transações indisponível, usando dados locais:', err.message);
+    transactions = loadLocalTransactions();
   }
 }
 
-/* ==========================================================================
-   IMPRESSÃO
-   ========================================================================== */
-@media print {
-  body {
-    background: #ffffff !important;
-    background-image: none !important;
-    color: #000000 !important;
+async function postTransactionToApi(payload) {
+  const response = await fetch(`${API_BASE_URL}/api/transactions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => ({}));
+    throw new Error(errBody.error || `HTTP ${response.status}`);
+  }
+  const result = await response.json();
+  return result.data || result;
+}
+
+async function deleteTransactionOnApi(id) {
+  const response = await fetch(`${API_BASE_URL}/api/transactions/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => ({}));
+    throw new Error(errBody.error || `HTTP ${response.status}`);
+  }
+}
+
+function loadGoals() {
+  try {
+    const raw = localStorage.getItem(STORAGE_GOALS_KEY);
+    goals = raw ? JSON.parse(raw) : [];
+  } catch (e) {
+    goals = [];
+  }
+}
+
+function saveGoals() {
+  localStorage.setItem(STORAGE_GOALS_KEY, JSON.stringify(goals));
+}
+
+function renderGoalsSection() {
+  const container = document.getElementById('goals-list');
+  if (!container) return;
+
+  container.innerHTML = '';
+
+  if (!Array.isArray(goals) || goals.length === 0) {
+    container.innerHTML = `
+      <p style="color: var(--text-muted); font-size: 0.9rem;">
+        Nenhuma meta cadastrada ainda.
+      </p>
+    `;
+    return;
   }
 
-  body::before,
-  body::after,
-  .no-print {
-    display: none !important;
+  goals.forEach((goal) => {
+    const current = Number(goal.currentAmount) || 0;
+    const target = Math.max(1, Number(goal.targetAmount) || 1);
+    const pct = Math.min(100, Math.max(0, (current / target) * 100));
+
+    const card = document.createElement('div');
+    card.className = 'summary-card';
+    card.style.gap = '8px';
+    card.innerHTML = `
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+        <strong style="font-size: 0.98rem;">${goal.name || goal.title || 'Meta'}</strong>
+        <span style="font-size: 0.8rem; color: var(--text-secondary);">${pct.toFixed(0)}%</span>
+      </div>
+      <div style="font-size: 0.85rem; color: var(--text-secondary);">
+        ${formatCurrency(current, false)} de ${formatCurrency(target, false)}
+      </div>
+      <div style="width: 100%; height: 8px; border-radius: 999px; background: rgba(147, 197, 253, 0.16); overflow: hidden;">
+        <div style="width: ${pct.toFixed(1)}%; height: 100%; background: var(--accent);"></div>
+      </div>
+    `;
+    container.appendChild(card);
+  });
+}
+
+function initGoalsForm() {
+  const form =
+    document.getElementById('goal-form') ||
+    document.querySelector('.goal-form') ||
+    document.querySelector('#goals-section form');
+
+  if (!form) return;
+
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+
+    const nameInput =
+      document.getElementById('goal-name') ||
+      document.getElementById('goal-title') ||
+      form.querySelector('input[type="text"]');
+    const targetInput =
+      document.getElementById('goal-target') ||
+      document.getElementById('goal-amount') ||
+      form.querySelectorAll('input[type="number"]')[0];
+    const currentInput =
+      document.getElementById('goal-current') ||
+      form.querySelectorAll('input[type="number"]')[1];
+
+    const name = (nameInput?.value || '').trim();
+    const targetAmount = parseNumberValue(targetInput?.value);
+    const currentAmount = parseNumberValue(currentInput?.value);
+
+    if (!name || targetAmount <= 0) {
+      alert('Informe o nome da meta e um valor alvo maior que zero.');
+      return;
+    }
+
+    goals.unshift({
+      id: `goal_${Date.now()}`,
+      name,
+      targetAmount,
+      currentAmount
+    });
+
+    saveGoals();
+    renderGoalsSection();
+    form.reset();
+  });
+}
+
+function loadInstallmentPlans() {
+  try {
+    const raw = localStorage.getItem(STORAGE_INSTALLMENTS_KEY);
+    installmentPlans = raw ? JSON.parse(raw) : [];
+  } catch (e) {
+    installmentPlans = [];
+  }
+}
+
+function saveInstallmentPlans() {
+  localStorage.setItem(STORAGE_INSTALLMENTS_KEY, JSON.stringify(installmentPlans));
+}
+
+function formatCurrency(value, respectPrivacy = false) {
+  if (respectPrivacy && isBalanceHidden) {
+    return 'R$ ••••••';
+  }
+  return Number(value || 0).toLocaleString('pt-BR', {
+    style: 'currency',
+    currency: 'BRL'
+  });
+}
+
+function formatDateBr(isoDate) {
+  if (!isoDate) return '-';
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+function addMonthsToIsoDate(isoDate, monthsToAdd) {
+  const parts = (isoDate || new Date().toISOString().split('T')[0]).split('-').map(Number);
+  const year = parts[0];
+  const monthIndex = parts[1] - 1;
+  const day = parts[2];
+
+  const targetDate = new Date(year, monthIndex + monthsToAdd, 1);
+  const lastDayOfTargetMonth = new Date(
+    targetDate.getFullYear(),
+    targetDate.getMonth() + 1,
+    0
+  ).getDate();
+  targetDate.setDate(Math.min(day, lastDayOfTargetMonth));
+
+  const y = targetDate.getFullYear();
+  const m = String(targetDate.getMonth() + 1).padStart(2, '0');
+  const d = String(targetDate.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getCategoryIcon(category) {
+  const icons = {
+    'Alimentação': '🍽️',
+    'Moradia': '🏠',
+    'Veículo': '🚗',
+    'Saúde': '❤️',
+    'Pet': '🐾',
+    'Salário': '💼',
+    'Investimentos': '📈',
+    'Outros': '📌'
+  };
+  return icons[category] || '📌';
+}
+
+function updateToggleBalanceButton() {
+  const btn = document.getElementById('toggle-balance-btn');
+  if (!btn) return;
+  btn.textContent = isBalanceHidden ? '🙈' : '👁️';
+  btn.title = isBalanceHidden ? 'Mostrar saldo' : 'Ocultar saldo';
+}
+
+function initBalanceToggle() {
+  const btn = document.getElementById('toggle-balance-btn');
+  updateToggleBalanceButton();
+  if (!btn) return;
+
+  btn.addEventListener('click', () => {
+    isBalanceHidden = !isBalanceHidden;
+    localStorage.setItem(STORAGE_HIDE_BALANCE_KEY, String(isBalanceHidden));
+    updateToggleBalanceButton();
+    renderTransactionsTable();
+  });
+}
+
+function getCurrentMonthPrefix() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+function findBalanceEvolutionContainer() {
+  const directIds = [
+    'evolucao-saldo-chart',
+    'balance-evolution-chart',
+    'balance-chart',
+    'evolution-chart',
+    'saldo-evolution-container'
+  ];
+
+  for (const id of directIds) {
+    const el = document.getElementById(id);
+    if (el) return el;
   }
 
-  .card,
-  .summary-card,
-  .dashboard-quick-voice {
-    background: #ffffff !important;
-    color: #000000 !important;
-    border: 1px solid #cccccc !important;
+  const headings = Array.from(document.querySelectorAll('h1, h2, h3, h4, strong, span, p, div, label'));
+  const targetHeading = headings.find((el) => {
+    if (el.querySelector && el.querySelector('h1, h2, h3, h4, strong, span, p')) return false;
+    const text = (el.textContent || '').trim().toLowerCase();
+    return text === 'evolução do saldo (r$)' || text === 'evolução do saldo';
+  });
+
+  if (targetHeading) {
+    const card =
+      targetHeading.closest('.summary-card, .card, section, article, [class*="box"], [class*="panel"]') ||
+      targetHeading.parentElement;
+    if (card) {
+      let host = card.querySelector('[data-balance-evolution-host="true"]');
+      if (!host) {
+        host = document.createElement('div');
+        host.setAttribute('data-balance-evolution-host', 'true');
+        host.style.width = '100%';
+        host.style.minHeight = '195px';
+        host.style.marginTop = '10px';
+        targetHeading.insertAdjacentElement('afterend', host);
+      }
+      return host;
+    }
   }
 
-  th,
-  td {
-    color: #000000 !important;
-    border-bottom: 1px solid #dddddd !important;
+  return null;
+}
+
+function getBalanceEvolutionSeries(list = transactions) {
+  const sorted = [...list].sort((a, b) => {
+    const dateA = a.date || '';
+    const dateB = b.date || '';
+    if (dateA !== dateB) return dateA.localeCompare(dateB);
+    return Number(a.id || 0) - Number(b.id || 0);
+  });
+
+  let runningBalance = 0;
+  const points = [];
+
+  sorted.forEach((item, index) => {
+    const val = Number(item.amount) || 0;
+    if (item.type === 'income') runningBalance += val;
+    else if (item.type === 'expense' || item.type === 'investment') runningBalance -= val;
+
+    points.push({
+      label: item.date ? formatDateBr(item.date) : `#${index + 1}`,
+      description: item.description || 'Lançamento',
+      balance: Number(runningBalance.toFixed(2))
+    });
+  });
+
+  return points;
+}
+
+function renderBalanceEvolutionChart(list = transactions) {
+  const container = findBalanceEvolutionContainer();
+  if (!container) return;
+
+  const rawPoints = getBalanceEvolutionSeries(list);
+
+  const displayPoints =
+    rawPoints.length === 0
+      ? [
+          { label: 'Início', description: 'Saldo inicial', balance: 0 },
+          { label: 'Atual', description: 'Sem movimentações', balance: 0 }
+        ]
+      : rawPoints.length === 1
+        ? [{ label: 'Início', description: 'Saldo inicial', balance: 0 }, rawPoints[0]]
+        : rawPoints;
+
+  const svgWidth = 520;
+  const svgHeight = 165;
+  const padLeft = 18;
+  const padRight = 18;
+  const padTop = 18;
+  const padBottom = 24;
+
+  const values = displayPoints.map((p) => p.balance);
+  const maxVal = Math.max(...values);
+  const minVal = Math.min(...values);
+  const range = maxVal - minVal || 1;
+
+  const coords = displayPoints.map((pt, idx) => {
+    const usableW = svgWidth - padLeft - padRight;
+    const usableH = svgHeight - padTop - padBottom;
+    const x =
+      displayPoints.length === 1
+        ? svgWidth / 2
+        : padLeft + (idx / (displayPoints.length - 1)) * usableW;
+    const norm = maxVal === minVal ? 0.5 : (pt.balance - minVal) / range;
+    const y = padTop + (1 - norm) * usableH;
+    return { ...pt, x, y };
+  });
+
+  const linePath = coords
+    .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
+    .join(' ');
+
+  const baselineY = svgHeight - padBottom;
+  const firstPt = coords[0];
+  const lastPt = coords[coords.length - 1];
+  const areaPath = `${linePath} L${lastPt.x.toFixed(1)} ${baselineY.toFixed(1)} L${firstPt.x.toFixed(1)} ${baselineY.toFixed(1)} Z`;
+
+  const circlesSvg = coords
+    .map((pt) => {
+      const formattedVal = formatCurrency(pt.balance, true);
+      const titleText = `${pt.label} - ${pt.description}: ${formattedVal}`;
+      return `
+        <circle
+          cx="${pt.x.toFixed(1)}"
+          cy="${pt.y.toFixed(1)}"
+          r="4.2"
+          fill="#60a5fa"
+          stroke="#050f21"
+          stroke-width="2"
+        >
+          <title>${titleText}</title>
+        </circle>
+      `;
+    })
+    .join('');
+
+  const latestBalanceFormatted = formatCurrency(lastPt.balance, true);
+  const statusSubtitle =
+    rawPoints.length === 0
+      ? 'Aguardando lançamentos para traçar histórico'
+      : `${rawPoints.length} registro(s) no período`;
+
+  container.innerHTML = `
+    <div style="background: linear-gradient(135deg, #050f21 0%, #091e42 52%, #0f3470 100%); border: 1px solid rgba(96, 165, 250, 0.35); border-radius: 14px; padding: 14px 16px; box-shadow: 0 10px 24px rgba(3, 10, 24, 0.45);">
+      <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px;">
+        <span style="font-size: 0.78rem; letter-spacing: 0.04em; text-transform: uppercase; color: #93c5fd; font-weight: 600;">
+          Curva de Saldo · ${statusSubtitle}
+        </span>
+        <strong style="font-size: 0.98rem; color: #eff6ff;">
+          ${latestBalanceFormatted}
+        </strong>
+      </div>
+
+      <svg
+        viewBox="0 0 ${svgWidth} ${svgHeight}"
+        style="width: 100%; height: 155px; display: block;"
+        role="img"
+        aria-label="Gráfico de evolução do saldo"
+      >
+        <defs>
+          <linearGradient id="darkBlueAreaGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.68" />
+            <stop offset="55%" stop-color="#1d4ed8" stop-opacity="0.30" />
+            <stop offset="100%" stop-color="#050f21" stop-opacity="0.04" />
+          </linearGradient>
+          <linearGradient id="darkBlueLineGrad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#60a5fa" />
+            <stop offset="100%" stop-color="#bfdbfe" />
+          </linearGradient>
+        </defs>
+
+        <line
+          x1="${padLeft}"
+          y1="${baselineY}"
+          x2="${svgWidth - padRight}"
+          y2="${baselineY}"
+          stroke="rgba(147, 197, 253, 0.25)"
+          stroke-width="1"
+          stroke-dasharray="4 4"
+        />
+
+        <path d="${areaPath}" fill="url(#darkBlueAreaGrad)" />
+        <path
+          d="${linePath}"
+          fill="none"
+          stroke="url(#darkBlueLineGrad)"
+          stroke-width="2.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+        ${circlesSvg}
+      </svg>
+
+      <div style="display: flex; justify-content: space-between; font-size: 0.74rem; color: #93c5fd; margin-top: 4px;">
+        <span>${firstPt.label}</span>
+        <span>${lastPt.label}</span>
+      </div>
+    </div>
+  `;
+}
+
+function updateMonthlyBudget(listForSummary) {
+  const barEl = document.getElementById('monthly-consumption-bar');
+  const labelEl = document.getElementById('monthly-consumption-label');
+  const messageEl = document.getElementById('monthly-alert-message');
+  const alertCardEl = document.getElementById('monthly-budget-alert');
+
+  if (!barEl || !labelEl || !messageEl || !alertCardEl) return;
+
+  const startDate = document.getElementById('filter-start-date')?.value || '';
+  const endDate = document.getElementById('filter-end-date')?.value || '';
+  const hasCustomFilter = Boolean(startDate || endDate);
+
+  const monthPrefix = getCurrentMonthPrefix();
+  const targetList = hasCustomFilter
+    ? listForSummary
+    : transactions.filter((t) => !t.date || t.date.startsWith(monthPrefix));
+
+  let monthlyIncome = 0;
+  let monthlyExpense = 0;
+
+  targetList.forEach((item) => {
+    const val = Number(item.amount) || 0;
+    if (item.type === 'income') monthlyIncome += val;
+    else if (item.type === 'expense') monthlyExpense += val;
+  });
+
+  const baseMonthly = monthlyIncome > 0 ? monthlyIncome : 1000;
+  const rawPct = baseMonthly > 0 ? (monthlyExpense / baseMonthly) * 100 : 0;
+  const clampedPct = Math.min(Math.max(rawPct, 0), 100);
+
+  barEl.style.width = `${clampedPct.toFixed(1)}%`;
+  barEl.style.background = 'linear-gradient(90deg, #ef4444, #991b1b)';
+  labelEl.textContent = `${rawPct.toFixed(0)}% da renda mensal`;
+
+  if (monthlyExpense === 0) {
+    alertCardEl.style.borderColor = 'var(--border)';
+    messageEl.style.color = 'var(--text-secondary)';
+    messageEl.textContent = 'Nenhuma despesa registrada no mês atual.';
+  } else if (rawPct > 30) {
+    alertCardEl.style.borderColor = 'rgba(239, 68, 68, 0.65)';
+    messageEl.style.color = '#fecaca';
+    messageEl.textContent = `⚠️ Atenção! Suas despesas do mês atingiram ${rawPct.toFixed(0)}% da sua renda mensal (acima de 30%).`;
+  } else {
+    alertCardEl.style.borderColor = 'rgba(239, 68, 68, 0.35)';
+    messageEl.style.color = '#fca5a5';
+    messageEl.textContent = `Consumo mensal controlado: ${rawPct.toFixed(0)}% da renda mensal utilizada.`;
   }
+}
+
+function updateSummaryCards(list = transactions) {
+  let income = 0;
+  let expense = 0;
+  let investment = 0;
+
+  list.forEach((item) => {
+    const val = Number(item.amount) || 0;
+    if (item.type === 'income') income += val;
+    else if (item.type === 'expense') expense += val;
+    else if (item.type === 'investment') investment += val;
+  });
+
+  const balance = income - expense - investment;
+
+  const balanceEl = document.getElementById('balance-value');
+  const incomeEl = document.getElementById('income-value');
+  const expenseEl = document.getElementById('expense-value');
+  const investmentEl = document.getElementById('investment-value');
+
+  if (balanceEl) balanceEl.textContent = formatCurrency(balance, true);
+  if (incomeEl) incomeEl.textContent = formatCurrency(income, false);
+  if (expenseEl) expenseEl.textContent = formatCurrency(expense, false);
+  if (investmentEl) investmentEl.textContent = formatCurrency(investment, false);
+
+  updateToggleBalanceButton();
+  updateMonthlyBudget(list);
+  renderBalanceEvolutionChart(list);
+}
+
+async function createTransactionEntry({ description, amount, date, type, category, installments = 1 }) {
+  const totalInstallments = Math.max(1, Math.min(60, parseInt(installments, 10) || 1));
+  const baseDate = date || new Date().toISOString().split('T')[0];
+  const numericAmount = Number(amount) || 0;
+
+  if (totalInstallments === 1) {
+    const payload = {
+      description,
+      amount: numericAmount,
+      date: baseDate,
+      type,
+      category,
+      installments: 1
+    };
+
+    try {
+      const created = await postTransactionToApi(payload);
+      transactions.unshift({
+        id: created?.id ?? Date.now() + Math.random(),
+        description: created?.description ?? description,
+        amount: Number(created?.amount ?? numericAmount),
+        date: created?.date ?? baseDate,
+        type: created?.type ?? type,
+        category: created?.category ?? category
+      });
+    } catch (err) {
+      console.warn('Falha ao salvar na API, salvando localmente:', err.message);
+      transactions.unshift({
+        id: Date.now() + Math.random(),
+        description,
+        amount: numericAmount,
+        date: baseDate,
+        type,
+        category
+      });
+    }
+
+    saveTransactions();
+    return;
+  }
+
+  const planId = `plan_${Date.now()}`;
+  const baseInstallmentValue = Math.floor((numericAmount / totalInstallments) * 100) / 100;
+  const remainder = Number((numericAmount - baseInstallmentValue * totalInstallments).toFixed(2));
+
+  const generatedInstallments = [];
+
+  for (let i = 0; i < totalInstallments; i += 1) {
+    const installmentDate = addMonthsToIsoDate(baseDate, i);
+    const currentAmount =
+      i === 0
+        ? Number((baseInstallmentValue + remainder).toFixed(2))
+        : baseInstallmentValue;
+
+    const txId = `${planId}_${i + 1}`;
+    generatedInstallments.push({
+      id: txId,
+      number: i + 1,
+      amount: currentAmount,
+      date: installmentDate,
+      paid: false
+    });
+
+    const txObj = {
+      id: txId,
+      planId,
+      description: `${description} (${i + 1}/${totalInstallments})`,
+      amount: currentAmount,
+      date: installmentDate,
+      type,
+      category
+    };
+
+    transactions.unshift(txObj);
+
+    try {
+      const created = await postTransactionToApi({
+        description: txObj.description,
+        amount: txObj.amount,
+        date: txObj.date,
+        type: txObj.type,
+        category: txObj.category,
+        installments: totalInstallments
+      });
+      if (created?.id) txObj.id = created.id;
+    } catch (_) {
+      // mantém localmente se API falhar
+    }
+  }
+
+  installmentPlans.unshift({
+    id: planId,
+    description,
+    totalAmount: numericAmount,
+    totalInstallments,
+    monthlyAmount: Number((numericAmount / totalInstallments).toFixed(2)),
+    paidInstallments: 0,
+    startDate: baseDate,
+    category,
+    type,
+    installmentsList: generatedInstallments
+  });
+
+  saveTransactions();
+  saveInstallmentPlans();
+}
+
+async function payNextInstallment(planId) {
+  const plan = installmentPlans.find((p) => p.id === planId);
+  if (!plan) return;
+
+  const currentPaid = Number(plan.paidInstallments || 0);
+  if (currentPaid >= plan.totalInstallments) return;
+
+  const list = Array.isArray(plan.installmentsList) ? plan.installmentsList : [];
+  const nextItem = list.find((item) => !item.paid);
+  const paidAmount = nextItem ? Number(nextItem.amount) : Number(plan.monthlyAmount);
+
+  if (nextItem) {
+    nextItem.paid = true;
+    nextItem.paidAt = new Date().toISOString().split('T')[0];
+  }
+
+  plan.paidInstallments = currentPaid + 1;
+
+  const today = new Date().toISOString().split('T')[0];
+  const existingTx = transactions.find((t) => String(t.id) === String(nextItem?.id));
+  if (existingTx) {
+    existingTx.date = today;
+    existingTx.description = `${plan.description} (${plan.paidInstallments}/${plan.totalInstallments} - Pago)`;
+  } else {
+    const newPaidTx = {
+      id: `${plan.id}_paid_${plan.paidInstallments}_${Date.now()}`,
+      planId: plan.id,
+      description: `${plan.description} (${plan.paidInstallments}/${plan.totalInstallments} - Pago)`,
+      amount: paidAmount,
+      date: today,
+      type: plan.type || 'expense',
+      category: plan.category || 'Outros'
+    };
+    transactions.unshift(newPaidTx);
+    try {
+      await postTransactionToApi(newPaidTx);
+    } catch (_) {
+      // mantém localmente
+    }
+  }
+
+  saveInstallmentPlans();
+  saveTransactions();
+  renderTransactionsTable();
+}
+
+function getFilteredTransactions() {
+  const startDate = document.getElementById('filter-start-date')?.value || '';
+  const endDate = document.getElementById('filter-end-date')?.value || '';
+
+  return transactions.filter((item) => {
+    if (!item.date) return true;
+    if (startDate && item.date < startDate) return false;
+    if (endDate && item.date > endDate) return false;
+    return true;
+  });
+}
+
+function initDateFilters() {
+  const startInput = document.getElementById('filter-start-date');
+  const endInput = document.getElementById('filter-end-date');
+
+  [startInput, endInput].forEach((input) => {
+    if (!input) return;
+    syncDateHasValueAttr(input);
+    input.addEventListener('change', () => {
+      syncDateHasValueAttr(input);
+      renderTransactionsTable();
+    });
+    input.addEventListener('input', () => {
+      syncDateHasValueAttr(input);
+    });
+  });
+
+  const clearBtn =
+    document.getElementById('clear-filter-btn') ||
+    document.getElementById('reset-filters-btn');
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => {
+      if (startInput) {
+        startInput.value = '';
+        syncDateHasValueAttr(startInput);
+      }
+      if (endInput) {
+        endInput.value = '';
+        syncDateHasValueAttr(endInput);
+      }
+      renderTransactionsTable();
+    });
+  }
+}
+
+function syncDateHasValueAttr(dateInput) {
+  if (!dateInput) return;
+  if (dateInput.value) {
+    dateInput.setAttribute('data-has-value', 'true');
+  } else {
+    dateInput.removeAttribute('data-has-value');
+  }
+}
+
+function parseNumberValue(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  if (!raw) return 0;
+  const cleaned = String(raw)
+    .replace(/[^\d,.-]/g, '')
+    .trim();
+  if (!cleaned) return 0;
+
+  if (cleaned.includes(',') && cleaned.includes('.')) {
+    const normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    const n = parseFloat(normalized);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  if (cleaned.includes(',')) {
+    const normalized = cleaned.replace(',', '.');
+    const n = parseFloat(normalized);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  const n = parseFloat(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function findTransactionForm() {
+  const byId =
+    document.getElementById('transaction-form') ||
+    document.getElementById('new-transaction-form') ||
+    document.getElementById('lancamento-form');
+  if (byId) return byId;
+
+  const forms = Array.from(document.querySelectorAll('form'));
+  return (
+    forms.find((f) => {
+      const hasDesc = Boolean(
+        f.querySelector('#description, #tx-description, [name="description"]')
+      );
+      const hasAmount = Boolean(
+        f.querySelector('#amount, #value, #tx-amount, [name="amount"], [name="value"]')
+      );
+      return hasDesc || hasAmount;
+    }) ||
+    forms[0] ||
+    null
+  );
+}
+
+function readTransactionFormValues(form) {
+  const descEl =
+    document.getElementById('description') ||
+    document.getElementById('tx-description') ||
+    form?.querySelector('[name="description"], input[type="text"]');
+
+  const amountEl =
+    document.getElementById('amount') ||
+    document.getElementById('value') ||
+    document.getElementById('tx-amount') ||
+    form?.querySelector('[name="amount"], [name="value"], input[type="number"]');
+
+  const dateEl =
+    document.getElementById('date') ||
+    document.getElementById('tx-date') ||
+    form?.querySelector('[name="date"], input[type="date"]');
+
+  const typeEl =
+    document.getElementById('type') ||
+    document.getElementById('tx-type') ||
+    form?.querySelector('[name="type"], select[id*="type"], select[name*="type"]');
+
+  const categoryEl =
+    document.getElementById('category') ||
+    document.getElementById('tx-category') ||
+    form?.querySelector('[name="category"], select[id*="category"], select[name*="category"]');
+
+  const installmentsEl =
+    document.getElementById('installments') ||
+    document.getElementById('tx-installments') ||
+    form?.querySelector('[name="installments"], input[id*="installment"], input[name*="installment"]');
+
+  const description = (descEl?.value || '').trim();
+  const amount = parseNumberValue(amountEl?.value);
+  const date = (dateEl?.value || '').trim();
+
+  let rawType = (typeEl?.value || 'expense').toLowerCase().trim();
+  if (rawType.includes('entrada') || rawType === 'income' || rawType === 'receita') {
+    rawType = 'income';
+  } else if (rawType.includes('invest')) {
+    rawType = 'investment';
+  } else {
+    rawType = 'expense';
+  }
+
+  const category = (categoryEl?.value || 'Outros').trim() || 'Outros';
+  const installments = Math.max(1, parseInt(installmentsEl?.value || '1', 10) || 1);
+
+  return {
+    description,
+    amount,
+    date,
+    type: rawType,
+    category,
+    installments,
+    elements: { descEl, amountEl, dateEl, typeEl, categoryEl, installmentsEl }
+  };
+}
+
+function initTransactionForm() {
+  const form = findTransactionForm();
+  const dateEl =
+    document.getElementById('date') ||
+    document.getElementById('tx-date') ||
+    form?.querySelector('input[type="date"]');
+
+  if (dateEl) {
+    if (!dateEl.value) {
+      dateEl.value = new Date().toISOString().split('T')[0];
+    }
+    syncDateHasValueAttr(dateEl);
+    dateEl.addEventListener('change', () => syncDateHasValueAttr(dateEl));
+    dateEl.addEventListener('input', () => syncDateHasValueAttr(dateEl));
+  }
+
+  if (!form) return;
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+
+    const { description, amount, date, type, category, installments, elements } =
+      readTransactionFormValues(form);
+
+    if (!description) {
+      alert('Preencha a descrição do lançamento.');
+      elements.descEl?.focus();
+      return;
+    }
+
+    if (!amount || amount <= 0) {
+      alert('Informe um valor maior que zero.');
+      elements.amountEl?.focus();
+      return;
+    }
+
+    const finalDate = date || new Date().toISOString().split('T')[0];
+
+    await createTransactionEntry({
+      description,
+      amount,
+      date: finalDate,
+      type,
+      category,
+      installments
+    });
+
+    renderTransactionsTable();
+    form.reset();
+
+    if (elements.dateEl) {
+      elements.dateEl.value = new Date().toISOString().split('T')[0];
+      syncDateHasValueAttr(elements.dateEl);
+    }
+  });
+}
+
+function parseVoiceCommand(transcript) {
+  const raw = (transcript || '').trim();
+  const lower = raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  let type = 'expense';
+  if (
+    lower.includes('entrada') ||
+    lower.includes('recebi') ||
+    lower.includes('salario') ||
+    lower.includes('receita')
+  ) {
+    type = 'income';
+  } else if (lower.includes('investi') || lower.includes('investimento')) {
+    type = 'investment';
+  }
+
+  let amount = 0;
+  const currencyMatch = lower.match(/(?:r\$\s*)?(\d+(?:[.,]\d{1,2})?)/);
+  if (currencyMatch) {
+    amount = parseNumberValue(currencyMatch[1]);
+  }
+
+  let installments = 1;
+  const instMatch = lower.match(/(\d{1,2})\s*(?:x|vezes|parcelas?)/);
+  if (instMatch) {
+    installments = Math.max(1, Math.min(60, parseInt(instMatch[1], 10) || 1));
+  }
+
+  let category = 'Outros';
+  if (lower.includes('mercado') || lower.includes('almoco') || lower.includes('jantar') || lower.includes('comida') || lower.includes('aliment')) {
+    category = 'Alimentação';
+  } else if (lower.includes('aluguel') || lower.includes('luz') || lower.includes('agua') || lower.includes('condominio') || lower.includes('moradia')) {
+    category = 'Moradia';
+  } else if (lower.includes('carro') || lower.includes('gasolina') || lower.includes('combustivel') || lower.includes('uber') || lower.includes('veiculo')) {
+    category = 'Veículo';
+  } else if (lower.includes('farmacia') || lower.includes('medico') || lower.includes('saude') || lower.includes('consulta')) {
+    category = 'Saúde';
+  } else if (lower.includes('pet') || lower.includes('racao') || lower.includes('cachorro') || lower.includes('gato')) {
+    category = 'Pet';
+  } else if (lower.includes('salario')) {
+    category = 'Salário';
+  } else if (lower.includes('invest')) {
+    category = 'Investimentos';
+  }
+
+  let description = raw
+    .replace(/r\$\s*\d+(?:[.,]\d{1,2})?/gi, '')
+    .replace(/\b\d+(?:[.,]\d{1,2})?\s*(?:reais|real)?\b/gi, '')
+    .replace(/\b\d+\s*(?:x|vezes|parcelas?)\b/gi, '')
+    .replace(/\b(?:gastei|paguei|comprei|recebi|entrada|saida|despesa|investimento|de|no|na|com)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!description) {
+    description = category !== 'Outros' ? category : 'Lançamento por voz';
+  }
+
+  return {
+    description,
+    amount,
+    date: new Date().toISOString().split('T')[0],
+    type,
+    category,
+    installments
+  };
+}
+
+function setVoiceStatus(message, isListening = false) {
+  const statusEl =
+    document.getElementById('voice-status') ||
+    document.querySelector('.voice-status-inline');
+  if (statusEl) {
+    statusEl.textContent = message;
+  }
+
+  const waves = document.querySelectorAll('.voice-waves');
+  waves.forEach((w) => w.classList.toggle('active', isListening));
+}
+
+function updateVoiceTranscriptDisplay(text) {
+  lastRecognizedVoiceText = text;
+  const transcriptEl =
+    document.getElementById('voice-transcript') ||
+    document.getElementById('voice-result-text');
+  if (transcriptEl) {
+    transcriptEl.textContent = text;
+  }
+}
+
+function applyVoiceParsedToForm(parsed) {
+  const form = findTransactionForm();
+  const { elements } = readTransactionFormValues(form);
+
+  if (elements.descEl && parsed.description) {
+    elements.descEl.value = parsed.description;
+  }
+  if (elements.amountEl && parsed.amount > 0) {
+    elements.amountEl.value = String(parsed.amount);
+  }
+  if (elements.dateEl && parsed.date) {
+    elements.dateEl.value = parsed.date;
+    syncDateHasValueAttr(elements.dateEl);
+  }
+  if (elements.typeEl && parsed.type) {
+    const options = Array.from(elements.typeEl.options || []);
+    const matched = options.find((opt) => {
+      const v = (opt.value || '').toLowerCase();
+      const t = (opt.textContent || '').toLowerCase();
+      if (parsed.type === 'income') return v.includes('income') || t.includes('entrada') || t.includes('receita');
+      if (parsed.type === 'investment') return v.includes('invest') || t.includes('invest');
+      return v.includes('expense') || t.includes('saida') || t.includes('saída') || t.includes('despesa');
+    });
+    if (matched) elements.typeEl.value = matched.value;
+  }
+  if (elements.categoryEl && parsed.category) {
+    const options = Array.from(elements.categoryEl.options || []);
+    const matchedCat = options.find((opt) =>
+      (opt.value || opt.textContent || '').toLowerCase().includes(parsed.category.toLowerCase())
+    );
+    if (matchedCat) elements.categoryEl.value = matchedCat.value;
+  }
+  if (elements.installmentsEl && parsed.installments) {
+    elements.installmentsEl.value = String(parsed.installments);
+  }
+}
+
+function handleVoiceButtonClick() {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  if (!SpeechRecognition) {
+    setVoiceStatus('Reconhecimento de voz não suportado neste navegador.');
+    alert('Seu navegador não suporta reconhecimento de voz nativo. Use Google Chrome ou Edge.');
+    return;
+  }
+
+  if (isRecordingVoice && speechRecognitionInstance) {
+    speechRecognitionInstance.stop();
+    return;
+  }
+
+  const recognition = new SpeechRecognition();
+  recognition.lang = 'pt-BR';
+  recognition.interimResults = false;
+  recognition.maxAlternatives = 1;
+
+  recognition.onstart = () => {
+    isRecordingVoice = true;
+    setVoiceStatus('Ouvindo... fale o lançamento (ex: "Mercado 120 reais").', true);
+  };
+
+  recognition.onresult = async (event) => {
+    const transcript = event.results?.[0]?.[0]?.transcript || '';
+    updateVoiceTranscriptDisplay(transcript);
+    const parsed = parseVoiceCommand(transcript);
+    applyVoiceParsedToForm(parsed);
+
+    if (parsed.amount > 0) {
+      await createTransactionEntry(parsed);
+      renderTransactionsTable();
+      setVoiceStatus(`Lançamento salvo por voz: "${parsed.description}" (${formatCurrency(parsed.amount, false)}).`, false);
+    } else {
+      setVoiceStatus(`Reconhecido: "${transcript}". Complete o valor para salvar.`, false);
+    }
+  };
+
+  recognition.onerror = (event) => {
+    isRecordingVoice = false;
+    setVoiceStatus(`Erro no microfone: ${event.error || 'não foi possível capturar áudio'}.`, false);
+  };
+
+  recognition.onend = () => {
+    isRecordingVoice = false;
+    speechRecognitionInstance = null;
+    const statusEl =
+      document.getElementById('voice-status') ||
+      document.querySelector('.voice-status-inline');
+    if (statusEl && statusEl.textContent.startsWith('Ouvindo...')) {
+      setVoiceStatus('Microfone pronto.', false);
+    }
+  };
+
+  speechRecognitionInstance = recognition;
+  recognition.start();
+}
+
+function initVoiceControls() {
+  const voiceBtns = Array.from(
+    document.querySelectorAll(
+      '#voice-btn, #start-voice-btn, .voice-inline-trigger, [data-voice-trigger="true"]'
+    )
+  );
+
+  voiceBtns.forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      handleVoiceButtonClick();
+    });
+  });
+
+  const applyVoiceBtn = document.getElementById('apply-voice-btn');
+  if (applyVoiceBtn) {
+    applyVoiceBtn.addEventListener('click', async () => {
+      if (!lastRecognizedVoiceText) return;
+      const parsed = parseVoiceCommand(lastRecognizedVoiceText);
+      applyVoiceParsedToForm(parsed);
+      if (parsed.amount > 0) {
+        await createTransactionEntry(parsed);
+        renderTransactionsTable();
+      }
+    });
+  }
+
+  setVoiceStatus('Microfone pronto.', false);
+}
+
+function renderTransactionsTable() {
+  const tbody = document.getElementById('transactions-tbody');
+  const filtered = getFilteredTransactions();
+
+  updateSummaryCards(filtered);
+  renderInstallmentsSection();
+  renderGoalsSection();
+
+  if (!tbody) return;
+  tbody.innerHTML = '';
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="6" style="text-align: center; color: var(--text-muted);">
+          Nenhum lançamento encontrado.
+        </td>
+      </tr>
+    `;
+    return;
+  }
+
+  const typeLabels = {
+    income: 'Entrada',
+    expense: 'Saída',
+    investment: 'Investimento'
+  };
+
+  filtered.forEach((item) => {
+    const icon = getCategoryIcon(item.category);
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${formatDateBr(item.date)}</td>
+      <td>${item.description}</td>
+      <td><span style="display: inline-flex; align-items: center; gap: 6px;">${icon}${item.category}</span></td>
+      <td>${typeLabels[item.type] || item.type}</td>
+      <td>${formatCurrency(item.amount, false)}</td>
+      <td class="no-print">
+        <button type="button" class="btn-secondary delete-tx-btn" data-id="${item.id}" style="padding: 5px 10px; font-size: 0.8rem;">
+          Excluir
+        </button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+
+  tbody.querySelectorAll('.delete-tx-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-id');
+      transactions = transactions.filter((t) => String(t.id) !== String(id));
+      saveTransactions();
+      renderTransactionsTable();
+      try {
+        await deleteTransactionOnApi(id);
+      } catch (err) {
+        console.warn('Erro ao excluir na API:', err.message);
+      }
+    });
+  });
+}
+
+function getPlanRemainingInfo(plan) {
+  const totalInstallments = Number(plan.totalInstallments) || 1;
+  const paidCount = Math.min(totalInstallments, Math.max(0, Number(plan.paidInstallments) || 0));
+  const remainingInstallments = Math.max(0, totalInstallments - paidCount);
+
+  let remainingAmount = 0;
+  if (Array.isArray(plan.installmentsList) && plan.installmentsList.length > 0) {
+    remainingAmount = plan.installmentsList
+      .filter((item) => !item.paid)
+      .reduce((acc, item) => acc + (Number(item.amount) || 0), 0);
+  } else {
+    remainingAmount = remainingInstallments * (Number(plan.monthlyAmount) || 0);
+  }
+
+  return {
+    paidCount,
+    remainingInstallments,
+    remainingAmount: Number(remainingAmount.toFixed(2))
+  };
+}
+
+function renderInstallmentsSection() {
+  const container = document.getElementById('installments-list');
+  if (!container) return;
+
+  container.innerHTML = '';
+
+  if (installmentPlans.length === 0) {
+    container.innerHTML = `
+      <p style="color: var(--text-muted); font-size: 0.9rem;">
+        Nenhuma compra parcelada cadastrada ainda.
+      </p>
+    `;
+    return;
+  }
+
+  installmentPlans.forEach((plan) => {
+    const { remainingInstallments, remainingAmount } = getPlanRemainingInfo(plan);
+    const icon = getCategoryIcon(plan.category);
+    const isFinished = remainingInstallments === 0;
+
+    const card = document.createElement('div');
+    card.className = 'summary-card';
+    card.style.gap = '10px';
+    card.innerHTML = `
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
+        <div>
+          <span style="display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 0.8rem;">
+            ${icon}${plan.category || 'Outros'}
+          </span>
+          <strong style="display: block; font-size: 1rem; margin-top: 2px;">${plan.description}</strong>
+        </div>
+        <span style="padding: 3px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; background: ${isFinished ? 'rgba(34, 197, 94, 0.16)' : 'rgba(59, 130, 246, 0.16)'}; color: ${isFinished ? '#86efac' : '#93c5fd'};">
+          ${plan.totalInstallments}x
+        </span>
+      </div>
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-top: 6px; border-top: 1px solid var(--border); font-size: 0.85rem;">
+        <div>
+          <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">VALOR TOTAL</span>
+          <strong>${formatCurrency(plan.totalAmount, false)}</strong>
+        </div>
+        <div>
+          <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">VALOR DA PARCELA</span>
+          <strong>${formatCurrency(plan.monthlyAmount, false)}</strong>
+        </div>
+        <div>
+          <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">PARCELAS RESTANTES</span>
+          <strong>${isFinished ? '0 restantes (Quitado)' : `${remainingInstallments} de ${plan.totalInstallments}`}</strong>
+        </div>
+        <div>
+          <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">VALOR QUE RESTA</span>
+          <strong style="color: ${isFinished ? '#86efac' : '#fca5a5'};">${formatCurrency(remainingAmount, false)}</strong>
+        </div>
+      </div>
+
+      ${!isFinished ? `
+        <button type="button" class="btn-secondary pay-installment-btn" data-plan-id="${plan.id}" style="margin-top: 4px; padding: 7px 12px; font-size: 0.82rem;">
+          Registrar pagamento da próxima parcela
+        </button>
+      ` : ''}
+    `;
+
+    container.appendChild(card);
+  });
+
+  container.querySelectorAll('.pay-installment-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const planId = btn.getAttribute('data-plan-id');
+      payNextInstallment(planId);
+    });
+  });
+}
+
+async function handleScanReceiptClick() {
+  console.info('[scan-receipt] clique disparado em handleScanReceiptClick');
+
+  const input = document.getElementById('receipt-file-input');
+  const file = input?.files?.[0];
+  if (!file) {
+    console.warn('[scan-receipt] nenhum arquivo selecionado em #receipt-file-input');
+    alert('Selecione um comprovante antes de escanear.');
+    return;
+  }
+
+  console.info('[scan-receipt] arquivo selecionado:', {
+    name: file.name,
+    type: file.type,
+    size: file.size
+  });
+
+  const formData = new FormData();
+  formData.append('receipt', file);
+
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/scan-receipt`, {
+      method: 'POST',
+      body: formData
+    });
+
+    console.info('[scan-receipt] resposta HTTP:', response.status);
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(`HTTP ${response.status} - ${errText}`);
+    }
+
+    const data = await response.json();
+    console.info('[scan-receipt] payload retornado:', data);
+
+    await fetchTransactionsFromApi();
+    renderTransactionsTable();
+  } catch (error) {
+    console.error('[scan-receipt] erro no envio/processamento:', error);
+    alert('Erro ao processar o comprovante. Veja os detalhes no Console.');
+  }
+}
+
+function normalizeSectionKey(raw) {
+  const clean = (raw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+
+  if (clean.includes('dashboard') || clean === 'inicio' || clean === 'resumo') return 'dashboard';
+  if (clean.includes('lancamento') || clean.includes('transac')) return 'transactions';
+  if (clean.includes('parcel')) return 'installments';
+  if (clean.includes('meta')) return 'goals';
+  if (clean.includes('plano')) return 'plans';
+  return clean;
+}
+
+function getAllSections() {
+  return Array.from(document.querySelectorAll('.app-section, [data-section], section[id$="-section"]'));
+}
+
+function resolveSectionElement(key) {
+  const candidates = [`${key}-section`, `section-${key}`, key];
+
+  for (const id of candidates) {
+    const el = document.getElementById(id);
+    if (el) return el;
+  }
+
+  const byAttr = document.querySelector(`[data-section="${key}"]`);
+  if (byAttr) return byAttr;
+
+  const sections = getAllSections();
+  return (
+    sections.find((sec) => {
+      const secId = (sec.id || '').toLowerCase();
+      const secData = (sec.getAttribute('data-section') || '').toLowerCase();
+      return secId.includes(key) || secData.includes(key);
+    }) || null
+  );
+}
+
+function switchSection(targetKey) {
+  const key = normalizeSectionKey(targetKey);
+  if (!key) return;
+
+  const navItems = Array.from(
+    document.querySelectorAll('.nav-item, .sidebar-nav button, .sidebar-nav a')
+  );
+  navItems.forEach((item) => {
+    const itemKey = normalizeSectionKey(
+      item.getAttribute('data-section') ||
+        item.getAttribute('data-target') ||
+        item.getAttribute('href')?.replace('#', '') ||
+        item.textContent
+    );
+    item.classList.toggle('active', itemKey === key);
+  });
+
+  const sections = getAllSections();
+  const targetSection = resolveSectionElement(key);
+
+  if (sections.length > 0) {
+    sections.forEach((sec) => {
+      if (targetSection) {
+        const isMatch = sec === targetSection;
+        sec.style.display = isMatch ? 'flex' : 'none';
+        sec.classList.toggle('active', isMatch);
+      } else {
+        const secId = normalizeSectionKey(sec.id || sec.getAttribute('data-section') || '');
+        const isMatch = secId === key;
+        sec.style.display = isMatch ? 'flex' : 'none';
+        sec.classList.toggle('active', isMatch);
+      }
+    });
+  }
+
+  const titleMap = {
+    dashboard: 'Dashboard',
+    transactions: 'Lançamentos',
+    installments: 'Parcelados',
+    goals: 'Metas',
+    plans: 'Planos'
+  };
+
+  const topbarTitle = document.querySelector('.topbar h1');
+  if (topbarTitle && titleMap[key]) {
+    topbarTitle.textContent = titleMap[key];
+  }
+
+  if (key === 'dashboard' || key === 'transactions') {
+    renderTransactionsTable();
+  }
+  if (key === 'installments') {
+    renderInstallmentsSection();
+  }
+  if (key === 'goals') {
+    renderGoalsSection();
+  }
+}
+
+function initNavigation() {
+  const navItems = Array.from(
+    document.querySelectorAll('.nav-item, .sidebar-nav button, .sidebar-nav a')
+  );
+  navItems.forEach((item) => {
+    item.addEventListener('click', (event) => {
+      event.preventDefault();
+      const key =
+        item.getAttribute('data-section') ||
+        item.getAttribute('data-target') ||
+        item.getAttribute('href')?.replace('#', '') ||
+        item.textContent;
+      switchSection(key);
+    });
+  });
+
+  const activeItem = navItems.find((item) => item.classList.contains('active')) || navItems[0];
+  const initialKey = activeItem
+    ? itemAttrOrText(activeItem)
+    : 'dashboard';
+
+  switchSection(initialKey);
+}
+
+function itemAttrOrText(item) {
+  return (
+    item.getAttribute('data-section') ||
+    item.getAttribute('data-target') ||
+    item.getAttribute('href')?.replace('#', '') ||
+    item.textContent
+  );
+}
+
+function showMainAppScreen() {
+  const appScreen = document.getElementById('app-screen');
+  if (!appScreen) return;
+  appScreen.style.removeProperty('display');
+  if (getComputedStyle(appScreen).display === 'none') {
+    appScreen.style.display = 'grid';
+  }
+}
+
+function initPage() {
+  loadGoals();
+  loadInstallmentPlans();
+  transactions = loadLocalTransactions();
+
+  initTransactionForm();
+  initDateFilters();
+  initBalanceToggle();
+  initVoiceControls();
+  initGoalsForm();
+
+  renderTransactionsTable();
+  fetchTransactionsFromApi().then(() => renderTransactionsTable());
+
+  const scanBtn = document.getElementById('scan-receipt-btn');
+  if (scanBtn) {
+    scanBtn.addEventListener('click', handleScanReceiptClick);
+  } else {
+    console.warn('[scan-receipt] botão #scan-receipt-btn não encontrado no DOM');
+  }
+
+  showMainAppScreen();
+  initNavigation();
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initPage);
+} else {
+  initPage();
 }

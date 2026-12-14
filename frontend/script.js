@@ -2,6 +2,7 @@ const STORAGE_TX_KEY = 'meu_financeiro_transactions';
 const STORAGE_GOALS_KEY = 'meu_financeiro_goals';
 const STORAGE_INSTALLMENTS_KEY = 'meu_financeiro_installments';
 const STORAGE_HIDE_BALANCE_KEY = 'meu_financeiro_hide_balance';
+const STORAGE_FIXED_INCOME_KEY = 'meu_financeiro_fixed_income';
 const AUTH_STORAGE_KEY =
   typeof STORAGE_AUTH_KEY !== 'undefined' ? STORAGE_AUTH_KEY : 'meu_financeiro_session';
 const API_BASE_URL = window.location.origin;
@@ -10,6 +11,7 @@ let transactions = [];
 let goals = [];
 let installmentPlans = [];
 let isBalanceHidden = localStorage.getItem(STORAGE_HIDE_BALANCE_KEY) === 'true';
+let fixedMonthlyIncome = loadFixedMonthlyIncome();
 
 let speechRecognitionInstance = null;
 let isRecordingVoice = false;
@@ -80,6 +82,102 @@ function inferTransactionCategory({ description = '', rawText = '', providedCate
   }
 
   return 'Outros';
+}
+
+function loadFixedMonthlyIncome() {
+  try {
+    const raw = localStorage.getItem(STORAGE_FIXED_INCOME_KEY);
+    if (!raw) return 0;
+    const parsed = parseNumberValue(raw);
+    return parsed > 0 ? parsed : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function saveFixedMonthlyIncome(value) {
+  const numeric = Math.max(0, parseNumberValue(value));
+  fixedMonthlyIncome = numeric;
+  localStorage.setItem(STORAGE_FIXED_INCOME_KEY, String(numeric));
+  return fixedMonthlyIncome;
+}
+
+function ensureFixedIncomeControl() {
+  const alertCardEl = document.getElementById('monthly-budget-alert');
+  if (!alertCardEl) return null;
+
+  let container = alertCardEl.querySelector('[data-fixed-income-box="true"]');
+  if (!container) {
+    container = document.createElement('div');
+    container.setAttribute('data-fixed-income-box', 'true');
+    container.style.marginTop = '10px';
+    container.style.paddingTop = '10px';
+    container.style.borderTop = '1px solid rgba(147, 197, 253, 0.16)';
+    container.style.display = 'flex';
+    container.style.flexDirection = 'column';
+    container.style.gap = '6px';
+
+    container.innerHTML = `
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <span style="font-size: 0.78rem; color: var(--text-secondary);">
+          Receita fixa mensal: <strong data-fixed-income-display="true" style="color: var(--text-primary);"></strong>
+        </span>
+        <button type="button" class="btn-secondary" data-toggle-fixed-income="true" style="padding: 4px 10px; font-size: 0.76rem;">
+          Configurar receita fixa
+        </button>
+      </div>
+      <div data-fixed-income-editor="true" style="display: none; gap: 6px; align-items: center; margin-top: 4px;">
+        <input
+          type="text"
+          inputmode="decimal"
+          id="fixed-income-input"
+          placeholder="Ex: 3500,00"
+          style="flex: 1; min-width: 120px; padding: 6px 10px; font-size: 0.84rem; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-input, rgba(15, 23, 42, 0.7)); color: var(--text-primary);"
+        />
+        <button type="button" class="btn-primary" data-save-fixed-income="true" style="padding: 6px 12px; font-size: 0.8rem;">
+          Salvar
+        </button>
+      </div>
+    `;
+
+    alertCardEl.appendChild(container);
+
+    const toggleBtn = container.querySelector('[data-toggle-fixed-income="true"]');
+    const editor = container.querySelector('[data-fixed-income-editor="true"]');
+    const input = container.querySelector('#fixed-income-input');
+    const saveBtn = container.querySelector('[data-save-fixed-income="true"]');
+
+    toggleBtn.addEventListener('click', () => {
+      const isOpen = editor.style.display === 'flex';
+      editor.style.display = isOpen ? 'none' : 'flex';
+      if (!isOpen) {
+        input.value = fixedMonthlyIncome > 0 ? String(fixedMonthlyIncome).replace('.', ',') : '';
+        input.focus();
+      }
+    });
+
+    const handleSaveFixed = () => {
+      saveFixedMonthlyIncome(input.value);
+      editor.style.display = 'none';
+      renderTransactionsTable();
+    };
+
+    saveBtn.addEventListener('click', handleSaveFixed);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handleSaveFixed();
+      }
+    });
+  }
+
+  const displayEl = container.querySelector('[data-fixed-income-display="true"]');
+  if (displayEl) {
+    displayEl.textContent =
+      fixedMonthlyIncome > 0 ? formatCurrency(fixedMonthlyIncome, true) : 'Não definida (padrão R$ 1.000,00)';
+  }
+
+  return container;
 }
 
 function saveSession(userData) {
@@ -542,6 +640,8 @@ function renderBalanceEvolutionChart(list = transactions) {
 }
 
 function updateMonthlyBudget(listForSummary) {
+  ensureFixedIncomeControl();
+
   const barEl = document.getElementById('monthly-consumption-bar');
   const labelEl = document.getElementById('monthly-consumption-label');
   const messageEl = document.getElementById('monthly-alert-message');
@@ -567,7 +667,13 @@ function updateMonthlyBudget(listForSummary) {
     else if (item.type === 'expense') monthlyExpense += val;
   });
 
-  const baseMonthly = monthlyIncome > 0 ? monthlyIncome : 1000;
+  const baseMonthly =
+    fixedMonthlyIncome > 0
+      ? fixedMonthlyIncome
+      : monthlyIncome > 0
+        ? monthlyIncome
+        : 1000;
+
   const rawPct = baseMonthly > 0 ? (monthlyExpense / baseMonthly) * 100 : 0;
   const clampedPct = Math.min(Math.max(rawPct, 0), 100);
 

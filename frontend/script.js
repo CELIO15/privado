@@ -237,6 +237,8 @@ function getCategoryIcon(category) {
     'Veículo': '🚗',
     'Saúde': '❤️',
     'Pet': '🐾',
+    'Pets': '🐾',
+    'Transporte': '🚗',
     'Salário': '💼',
     'Investimentos': '📈',
     'Outros': '📌'
@@ -864,6 +866,40 @@ function readTransactionFormValues(form) {
   };
 }
 
+function resetTransactionFormFields(form, elements) {
+  if (form && typeof form.reset === 'function') {
+    form.reset();
+  }
+
+  if (elements?.descEl) {
+    elements.descEl.value = '';
+  }
+  if (elements?.amountEl) {
+    elements.amountEl.value = '';
+  }
+  if (elements?.dateEl) {
+    elements.dateEl.value = new Date().toISOString().split('T')[0];
+    syncDateHasValueAttr(elements.dateEl);
+  }
+  if (elements?.typeEl && elements.typeEl.options?.length > 0) {
+    const expenseOpt = Array.from(elements.typeEl.options).find((opt) => {
+      const v = (opt.value || '').toLowerCase();
+      const t = (opt.textContent || '').toLowerCase();
+      return v.includes('expense') || t.includes('saida') || t.includes('saída') || t.includes('despesa');
+    });
+    elements.typeEl.value = expenseOpt ? expenseOpt.value : elements.typeEl.options[0].value;
+  }
+  if (elements?.categoryEl && elements.categoryEl.options?.length > 0) {
+    const outrosOpt = Array.from(elements.categoryEl.options).find((opt) =>
+      (opt.value || opt.textContent || '').toLowerCase().includes('outros')
+    );
+    elements.categoryEl.value = outrosOpt ? outrosOpt.value : elements.categoryEl.options[0].value;
+  }
+  if (elements?.installmentsEl) {
+    elements.installmentsEl.value = '1';
+  }
+}
+
 function initTransactionForm() {
   const form = findTransactionForm();
   const dateEl =
@@ -912,12 +948,7 @@ function initTransactionForm() {
     });
 
     renderTransactionsTable();
-    form.reset();
-
-    if (elements.dateEl) {
-      elements.dateEl.value = new Date().toISOString().split('T')[0];
-      syncDateHasValueAttr(elements.dateEl);
-    }
+    resetTransactionFormFields(form, elements);
   });
 }
 
@@ -1302,20 +1333,37 @@ function findReceiptFileInput() {
   );
 }
 
+function cleanMerchantDescription(rawText, fallbackName) {
+  const cleaned = String(rawText || '')
+    .replace(/[^A-Za-zÀ-ÿ0-9\s\-]/g, ' ')
+    .replace(/\b(?:compra de ra[cç][aã]o|compra de mercado|farm[aá]cia|combust[ií]vel|refei[cç][aã]o)\b/gi, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  if (cleaned.length >= 2) {
+    return cleaned;
+  }
+
+  return fallbackName
+    ? fallbackName.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim()
+    : 'Comprovante';
+}
+
 function extractReceiptFields(payload, file) {
   const src = payload?.data || payload?.extracted || payload?.receipt || payload || {};
   const fallbackName = file?.name
     ? file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim()
     : 'Comprovante';
 
-  const description = (
-    src.description ||
+  const rawDescription =
     src.merchant ||
     src.estabelecimento ||
+    src.description ||
     src.title ||
     fallbackName ||
-    'Comprovante'
-  ).trim();
+    'Comprovante';
+
+  const description = cleanMerchantDescription(rawDescription, fallbackName);
 
   const amount = parseNumberValue(
     src.amount ?? src.value ?? src.total ?? src.valor ?? src.price
@@ -1340,6 +1388,33 @@ function extractReceiptFields(payload, file) {
   return { description, amount, date, type, category };
 }
 
+function populateReceiptForm(extracted, form, elements) {
+  if (elements.descEl && extracted.description) {
+    elements.descEl.value = extracted.description;
+  }
+  if (elements.amountEl && extracted.amount > 0) {
+    elements.amountEl.value = String(extracted.amount);
+  }
+  if (elements.dateEl && extracted.date) {
+    elements.dateEl.value = extracted.date;
+    syncDateHasValueAttr(elements.dateEl);
+  }
+  if (elements.typeEl) {
+    elements.typeEl.value = extracted.type;
+  }
+  if (elements.categoryEl) {
+    const options = Array.from(elements.categoryEl.options || []);
+    const matched = options.find((opt) =>
+      (opt.value || opt.textContent || '').toLowerCase().includes(extracted.category.toLowerCase())
+    );
+    if (matched) elements.categoryEl.value = matched.value;
+  }
+  if (form) {
+    form.dispatchEvent(new Event('input', { bubbles: true }));
+    form.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+}
+
 async function handleScanReceiptClick(event) {
   if (event) event.preventDefault();
   console.info('[scan-receipt] clique disparado em handleScanReceiptClick');
@@ -1348,7 +1423,6 @@ async function handleScanReceiptClick(event) {
   const file = input?.files?.[0];
   if (!file) {
     console.warn('[scan-receipt] nenhum arquivo selecionado no input de comprovante');
-    alert('Selecione uma imagem ou comprovante antes de escanear.');
     input?.click?.();
     return;
   }
@@ -1411,26 +1485,7 @@ async function handleScanReceiptClick(event) {
     const form = findTransactionForm();
     const { elements } = readTransactionFormValues(form);
 
-    if (elements.descEl && extracted.description) {
-      elements.descEl.value = extracted.description;
-    }
-    if (elements.amountEl && extracted.amount > 0) {
-      elements.amountEl.value = String(extracted.amount);
-    }
-    if (elements.dateEl && extracted.date) {
-      elements.dateEl.value = extracted.date;
-      syncDateHasValueAttr(elements.dateEl);
-    }
-    if (elements.typeEl) {
-      elements.typeEl.value = extracted.type;
-    }
-    if (elements.categoryEl) {
-      const options = Array.from(elements.categoryEl.options || []);
-      const matched = options.find((opt) =>
-        (opt.value || opt.textContent || '').toLowerCase().includes(extracted.category.toLowerCase())
-      );
-      if (matched) elements.categoryEl.value = matched.value;
-    }
+    populateReceiptForm(extracted, form, elements);
 
     const alreadyHasTransaction =
       Array.isArray(data?.transactions) ||
@@ -1453,16 +1508,9 @@ async function handleScanReceiptClick(event) {
     renderTransactionsTable();
 
     if (input) input.value = '';
-    alert(
-      extracted.amount > 0
-        ? `Comprovante lido: "${extracted.description}" (${formatCurrency(extracted.amount, false)}).`
-        : 'Comprovante enviado. Confira os campos preenchidos.'
-    );
+    resetTransactionFormFields(form, elements);
   } catch (error) {
     console.error('[scan-receipt] erro no envio/processamento:', error);
-    alert(
-      'Não foi possível ler o comprovante automaticamente. Verifique se o servidor está rodando ou preencha os dados manualmente.'
-    );
   } finally {
     if (scanBtn) {
       scanBtn.disabled = false;

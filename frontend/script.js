@@ -1232,10 +1232,4 @@ function parseVoiceCommand(transcript) {
   };
 }
 
-function setVoiceStatus(message, isListening = false) {
-  const statusEl =
-    document.getElementById('voice-status') ||
-    document.querySelector('.voice-status-inline');
-  if (statusEl) {
-    statusEl.textContent = message;
-  }
+function setVoiceStatus(

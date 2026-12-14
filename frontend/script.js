@@ -16,6 +16,72 @@ let isRecordingVoice = false;
 let lastRecognizedVoiceText = '';
 let isScanningReceipt = false;
 
+function normalizeTextForMatch(text) {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
+function inferTransactionCategory({ description = '', rawText = '', providedCategory = '', type = 'expense' } = {}) {
+  const combined = normalizeTextForMatch(`${description} ${rawText}`);
+  const providedNorm = normalizeTextForMatch(providedCategory);
+
+  if (type === 'income') {
+    if (/\b(?:salario|holerite|pagamento|pro labore|pro-labore|adiantamento)\b/.test(combined)) {
+      return 'Salário';
+    }
+    if (providedCategory && providedNorm !== 'outros' && providedNorm !== 'pet' && providedNorm !== 'pets') {
+      return providedCategory;
+    }
+    return 'Salário';
+  }
+
+  if (type === 'investment') {
+    return 'Investimentos';
+  }
+
+  const rules = [
+    {
+      category: 'Alimentação',
+      pattern: /\b(?:supermercado|hipermercado|minimercado|mercadinho|mercado|atacadao|atacadista|assai|carrefour|extra|pao de acucar|dia|tpanema|hortifruti|sacolao|feira|acougue|peixaria|padaria|panificadora|confeitaria|restaurante|lanchonete|pizzaria|hamburgueria|sorveteria|cafeteria|cafe|almoco|jantar|refeicao|marmita|ifood|rappi|bebidas|comida|alimentacao)\b/
+    },
+    {
+      category: 'Moradia',
+      pattern: /\b(?:construcao|materiais de construcao|material de construcao|deposito|madeireira|telhado|telha|telhas|cimento|argamassa|tijolo|bloco|areia|pedra|brita|ferragens|ferragem|parafuso|tinta|tintas|pintura|piso|porcelanato|revestimento|hidraulica|encanamento|cano|tubo|registro|torneira|eletrica|fio|cabo|disjuntor|tomada|lampada|reforma|obra|alvenaria|serralheria|vidracaria|leroy|telhanorte|cec|sodimac|obramax|dicico|aluguel|condominio|iptu|energia|luz|enel|cpfl|agua|sabesp|gas|internet|moradia)\b/
+    },
+    {
+      category: 'Veículo',
+      pattern: /\b(?:posto|combustivel|gasolina|etanol|alcool|diesel|gnv|abastecimento|ipiranga|shell|br|petrobras|ale|oficina|mecanica|mecanico|auto pecas|autopecas|pneu|borracharia|troca de oleo|estacionamento|pedagio|sem parar|veloe|uber|99|taxi|transporte|veiculo|carro|moto)\b/
+    },
+    {
+      category: 'Saúde',
+      pattern: /\b(?:farmacia|drogaria|droga raia|drogasil|pague menos|panvel|ultrafarma|remedio|medicamento|hospital|clinica|medico|consulta|exame|laboratorio|dentista|odontologia|otica|plano de saude|convenio|saude)\b/
+    },
+    {
+      category: 'Pet',
+      pattern: /\b(?:pet\s?shop|petshop|petz|cobasi|racao|veterinario|veterinaria|clinica vet|banho e tosa|petisco|areia higienica|antipulgas)\b/
+    }
+  ];
+
+  for (const rule of rules) {
+    if (rule.pattern.test(combined)) {
+      return rule.category;
+    }
+  }
+
+  const validCategories = ['Alimentação', 'Moradia', 'Veículo', 'Saúde', 'Pet', 'Salário', 'Investimentos', 'Outros'];
+  if (providedCategory && providedNorm !== 'pet' && providedNorm !== 'pets') {
+    const matchedValid = validCategories.find(
+      (cat) => normalizeTextForMatch(cat) === providedNorm
+    );
+    if (matchedValid) return matchedValid;
+  }
+
+  return 'Outros';
+}
+
 function saveSession(userData) {
   localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(userData));
 }
@@ -785,6 +851,28 @@ function parseNumberValue(raw) {
   return Number.isFinite(n) ? n : 0;
 }
 
+function normalizeExtractedDate(rawDate) {
+  const str = String(rawDate || '').trim();
+  if (!str) return new Date().toISOString().split('T')[0];
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    const year = parseInt(str.slice(0, 4), 10);
+    if (year >= 2000 && year <= 2099) return str;
+  }
+
+  const brMatch = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (brMatch) {
+    const day = brMatch[1].padStart(2, '0');
+    const month = brMatch[2].padStart(2, '0');
+    const year = parseInt(brMatch[3], 10);
+    if (year >= 2000 && year <= 2099) {
+      return `${year}-${month}-${day}`;
+    }
+  }
+
+  return new Date().toISOString().split('T')[0];
+}
+
 function findTransactionForm() {
   const byId =
     document.getElementById('transaction-form') ||
@@ -968,10 +1056,7 @@ function initTransactionForm() {
 
 function parseVoiceCommand(transcript) {
   const raw = (transcript || '').trim();
-  const lower = raw
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
+  const lower = normalizeTextForMatch(raw);
 
   let type = 'expense';
   if (
@@ -997,23 +1082,6 @@ function parseVoiceCommand(transcript) {
     installments = Math.max(1, Math.min(60, parseInt(instMatch[1], 10) || 1));
   }
 
-  let category = 'Outros';
-  if (lower.includes('mercado') || lower.includes('almoco') || lower.includes('jantar') || lower.includes('comida') || lower.includes('aliment')) {
-    category = 'Alimentação';
-  } else if (lower.includes('aluguel') || lower.includes('luz') || lower.includes('agua') || lower.includes('condominio') || lower.includes('moradia')) {
-    category = 'Moradia';
-  } else if (lower.includes('carro') || lower.includes('gasolina') || lower.includes('combustivel') || lower.includes('uber') || lower.includes('veiculo')) {
-    category = 'Veículo';
-  } else if (lower.includes('farmacia') || lower.includes('medico') || lower.includes('saude') || lower.includes('consulta')) {
-    category = 'Saúde';
-  } else if (lower.includes('pet') || lower.includes('racao') || lower.includes('cachorro') || lower.includes('gato')) {
-    category = 'Pet';
-  } else if (lower.includes('salario')) {
-    category = 'Salário';
-  } else if (lower.includes('invest')) {
-    category = 'Investimentos';
-  }
-
   let description = raw
     .replace(/r\$\s*\d+(?:[.,]\d{1,2})?/gi, '')
     .replace(/\b\d+(?:[.,]\d{1,2})?\s*(?:reais|real)?\b/gi, '')
@@ -1021,6 +1089,12 @@ function parseVoiceCommand(transcript) {
     .replace(/\b(?:gastei|paguei|comprei|recebi|entrada|saida|despesa|investimento|de|no|na|com)\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+  const category = inferTransactionCategory({
+    description,
+    rawText: raw,
+    type
+  });
 
   if (!description) {
     description = category !== 'Outros' ? category : 'Lançamento por voz';
@@ -1128,6 +1202,9 @@ function handleVoiceButtonClick() {
     if (parsed.amount > 0) {
       await createTransactionEntry(parsed);
       renderTransactionsTable();
+      const form = findTransactionForm();
+      const { elements } = readTransactionFormValues(form);
+      resetTransactionFormFields(form, elements);
       setVoiceStatus(`Lançamento salvo por voz: "${parsed.description}" (${formatCurrency(parsed.amount, false)}).`, false);
     } else {
       setVoiceStatus(`Reconhecido: "${transcript}". Complete o valor para salvar.`, false);
@@ -1177,6 +1254,9 @@ function initVoiceControls() {
       if (parsed.amount > 0) {
         await createTransactionEntry(parsed);
         renderTransactionsTable();
+        const form = findTransactionForm();
+        const { elements } = readTransactionFormValues(form);
+        resetTransactionFormFields(form, elements);
       }
     });
   }
@@ -1383,10 +1463,7 @@ function extractReceiptFields(payload, file) {
     src.amount ?? src.value ?? src.total ?? src.valor ?? src.price
   );
 
-  const rawDate = src.date || src.data || '';
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
-    ? rawDate
-    : new Date().toISOString().split('T')[0];
+  const date = normalizeExtractedDate(src.date || src.data || '');
 
   let type = String(src.type || src.tipo || 'expense').toLowerCase().trim();
   if (type.includes('entrada') || type === 'income' || type === 'receita') {
@@ -1397,7 +1474,24 @@ function extractReceiptFields(payload, file) {
     type = 'expense';
   }
 
-  const category = (src.category || src.categoria || 'Outros').trim() || 'Outros';
+  const ocrFullText = [
+    src.rawText,
+    src.text,
+    src.ocrText,
+    src.fullText,
+    src.items,
+    Array.isArray(src.itens) ? src.itens.join(' ') : src.itens,
+    rawDescription
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const category = inferTransactionCategory({
+    description,
+    rawText: ocrFullText,
+    providedCategory: src.category || src.categoria || '',
+    type
+  });
 
   return { description, amount, date, type, category };
 }

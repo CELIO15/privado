@@ -1045,4 +1045,226 @@ function setVoiceStatus(message, isListening = false) {
   }
 
   const waves = document.querySelectorAll('.voice-waves');
-  waves.forEach((w)
+  waves.forEach((w) => w.classList.toggle('active', isListening));
+}
+
+function updateVoiceTranscriptDisplay(text) {
+  lastRecognizedVoiceText = text;
+  const transcriptEl =
+    document.getElementById('voice-transcript') ||
+    document.getElementById('voice-result-text');
+  if (transcriptEl) {
+    transcriptEl.textContent = text;
+  }
+}
+
+function applyVoiceParsedToForm(parsed) {
+  const form = findTransactionForm();
+  const { elements } = readTransactionFormValues(form);
+
+  if (elements.descEl && parsed.description) {
+    elements.descEl.value = parsed.description;
+  }
+  if (elements.amountEl && parsed.amount > 0) {
+    elements.amountEl.value = String(parsed.amount);
+  }
+  if (elements.dateEl && parsed.date) {
+    elements.dateEl.value = parsed.date;
+    syncDateHasValueAttr(elements.dateEl);
+  }
+  if (elements.typeEl && parsed.type) {
+    const options = Array.from(elements.typeEl.options || []);
+    const matched = options.find((opt) => {
+      const v = (opt.value || '').toLowerCase();
+      const t = (opt.textContent || '').toLowerCase();
+      if (parsed.type === 'income') return v.includes('income') || t.includes('entrada') || t.includes('receita');
+      if (parsed.type === 'investment') return v.includes('invest') || t.includes('invest');
+      return v.includes('expense') || t.includes('saida') || t.includes('saída') || t.includes('despesa');
+    });
+    if (matched) elements.typeEl.value = matched.value;
+  }
+  if (elements.categoryEl && parsed.category) {
+    const options = Array.from(elements.categoryEl.options || []);
+    const matchedCat = options.find((opt) =>
+      (opt.value || opt.textContent || '').toLowerCase().includes(parsed.category.toLowerCase())
+    );
+    if (matchedCat) elements.categoryEl.value = matchedCat.value;
+  }
+  if (elements.installmentsEl && parsed.installments) {
+    elements.installmentsEl.value = String(parsed.installments);
+  }
+}
+
+function handleVoiceButtonClick() {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  if (!SpeechRecognition) {
+    setVoiceStatus('Reconhecimento de voz não suportado neste navegador.');
+    alert('Seu navegador não suporta reconhecimento de voz nativo. Use Google Chrome ou Edge.');
+    return;
+  }
+
+  if (isRecordingVoice && speechRecognitionInstance) {
+    speechRecognitionInstance.stop();
+    return;
+  }
+
+  const recognition = new SpeechRecognition();
+  recognition.lang = 'pt-BR';
+  recognition.interimResults = false;
+  recognition.maxAlternatives = 1;
+
+  recognition.onstart = () => {
+    isRecordingVoice = true;
+    setVoiceStatus('Ouvindo... fale o lançamento (ex: "Mercado 120 reais").', true);
+  };
+
+  recognition.onresult = async (event) => {
+    const transcript = event.results?.[0]?.[0]?.transcript || '';
+    updateVoiceTranscriptDisplay(transcript);
+    const parsed = parseVoiceCommand(transcript);
+    applyVoiceParsedToForm(parsed);
+
+    if (parsed.amount > 0) {
+      await createTransactionEntry(parsed);
+      renderTransactionsTable();
+      setVoiceStatus(`Lançamento salvo por voz: "${parsed.description}" (${formatCurrency(parsed.amount, false)}).`, false);
+    } else {
+      setVoiceStatus(`Reconhecido: "${transcript}". Complete o valor para salvar.`, false);
+    }
+  };
+
+  recognition.onerror = (event) => {
+    isRecordingVoice = false;
+    setVoiceStatus(`Erro no microfone: ${event.error || 'não foi possível capturar áudio'}.`, false);
+  };
+
+  recognition.onend = () => {
+    isRecordingVoice = false;
+    speechRecognitionInstance = null;
+    const statusEl =
+      document.getElementById('voice-status') ||
+      document.querySelector('.voice-status-inline');
+    if (statusEl && statusEl.textContent.startsWith('Ouvindo...')) {
+      setVoiceStatus('Microfone pronto.', false);
+    }
+  };
+
+  speechRecognitionInstance = recognition;
+  recognition.start();
+}
+
+function initVoiceControls() {
+  const voiceBtns = Array.from(
+    document.querySelectorAll(
+      '#voice-btn, #start-voice-btn, .voice-inline-trigger, [data-voice-trigger="true"]'
+    )
+  );
+
+  voiceBtns.forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      handleVoiceButtonClick();
+    });
+  });
+
+  const applyVoiceBtn = document.getElementById('apply-voice-btn');
+  if (applyVoiceBtn) {
+    applyVoiceBtn.addEventListener('click', async () => {
+      if (!lastRecognizedVoiceText) return;
+      const parsed = parseVoiceCommand(lastRecognizedVoiceText);
+      applyVoiceParsedToForm(parsed);
+      if (parsed.amount > 0) {
+        await createTransactionEntry(parsed);
+        renderTransactionsTable();
+      }
+    });
+  }
+
+  setVoiceStatus('Microfone pronto.', false);
+}
+
+function renderTransactionsTable() {
+  const tbody = document.getElementById('transactions-tbody');
+  const filtered = getFilteredTransactions();
+
+  updateSummaryCards(filtered);
+  renderInstallmentsSection();
+  renderGoalsSection();
+
+  if (!tbody) return;
+  tbody.innerHTML = '';
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="6" style="text-align: center; color: var(--text-muted);">
+          Nenhum lançamento encontrado.
+        </td>
+      </tr>
+    `;
+    return;
+  }
+
+  const typeLabels = {
+    income: 'Entrada',
+    expense: 'Saída',
+    investment: 'Investimento'
+  };
+
+  filtered.forEach((item) => {
+    const icon = getCategoryIcon(item.category);
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${formatDateBr(item.date)}</td>
+      <td>${item.description}</td>
+      <td><span style="display: inline-flex; align-items: center; gap: 6px;">${icon}${item.category}</span></td>
+      <td>${typeLabels[item.type] || item.type}</td>
+      <td>${formatCurrency(item.amount, false)}</td>
+      <td class="no-print">
+        <button type="button" class="btn-secondary delete-tx-btn" data-id="${item.id}" style="padding: 5px 10px; font-size: 0.8rem;">
+          Excluir
+        </button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+
+  tbody.querySelectorAll('.delete-tx-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-id');
+      transactions = transactions.filter((t) => String(t.id) !== String(id));
+      saveTransactions();
+      renderTransactionsTable();
+      try {
+        await deleteTransactionOnApi(id);
+      } catch (err) {
+        console.warn('Erro ao excluir na API:', err.message);
+      }
+    });
+  });
+}
+
+function getPlanRemainingInfo(plan) {
+  const totalInstallments = Number(plan.totalInstallments) || 1;
+  const paidCount = Math.min(totalInstallments, Math.max(0, Number(plan.paidInstallments) || 0));
+  const remainingInstallments = Math.max(0, totalInstallments - paidCount);
+
+  let remainingAmount = 0;
+  if (Array.isArray(plan.installmentsList) && plan.installmentsList.length > 0) {
+    remainingAmount = plan.installmentsList
+      .filter((item) => !item.paid)
+      .reduce((acc, item) => acc + (Number(item.amount) || 0), 0);
+  } else {
+    remainingAmount = remainingInstallments * (Number(plan.monthlyAmount) || 0);
+  }
+
+  return {
+    paidCount,
+    remainingInstallments,
+    remainingAmount: Number(remainingAmount.toFixed(2))
+  };
+}
+
+function renderInstallmentsSection() {
+  const container = document.getElementById('installments-list');

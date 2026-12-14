@@ -108,7 +108,7 @@ function formatFixedIncomeDisplayText() {
   }
   return fixedMonthlyIncome > 0
     ? formatCurrency(fixedMonthlyIncome, false)
-    : 'Não definida (padrão R$ 1.000,00)';
+    : 'Não definida';
 }
 
 function ensureFixedIncomeControl() {
@@ -675,14 +675,22 @@ function updateMonthlyBudget(listForSummary) {
     else if (item.type === 'expense') monthlyExpense += val;
   });
 
-  const baseMonthly =
-    fixedMonthlyIncome > 0
-      ? fixedMonthlyIncome
-      : monthlyIncome > 0
-        ? monthlyIncome
-        : 1000;
+  const baseMonthly = fixedMonthlyIncome > 0 ? fixedMonthlyIncome : monthlyIncome;
 
-  const rawPct = baseMonthly > 0 ? (monthlyExpense / baseMonthly) * 100 : 0;
+  if (baseMonthly <= 0) {
+    barEl.style.width = '0%';
+    barEl.style.background = 'linear-gradient(90deg, #60a5fa, #2563eb)';
+    labelEl.textContent = 'Renda mensal não definida';
+    alertCardEl.style.borderColor = 'var(--border)';
+    messageEl.style.color = 'var(--text-secondary)';
+    messageEl.textContent =
+      monthlyExpense > 0
+        ? `Despesas do mês: ${formatCurrency(monthlyExpense, false)}. Configure sua receita fixa ou registre uma entrada para calcular o percentual.`
+        : 'Configure sua receita fixa mensal ou registre uma entrada para acompanhar o consumo.';
+    return;
+  }
+
+  const rawPct = (monthlyExpense / baseMonthly) * 100;
   const clampedPct = Math.min(Math.max(rawPct, 0), 100);
 
   barEl.style.width = `${clampedPct.toFixed(1)}%`;

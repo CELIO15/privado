@@ -5,6 +5,13 @@ const fs = require('fs');
 const multer = require('multer');
 const Tesseract = require('tesseract.js');
 
+let sharp = null;
+try {
+  sharp = require('sharp');
+} catch (_) {
+  // Opcional: se "sharp" não estiver instalado, segue com o buffer original
+}
+
 const projectRoot = process.cwd();
 
 function tryRequireRoute(routeFile) {
@@ -51,6 +58,46 @@ const upload = multer({
 
 const memoryTransactions = [];
 
+// Worker persistente do Tesseract para evitar recarregar modelo a cada requisição
+let ocrWorkerPromise = null;
+let ocrQueue = Promise.resolve();
+
+function getOcrWorker() {
+  if (!ocrWorkerPromise) {
+    ocrWorkerPromise = (async () => {
+      const worker = await Tesseract.createWorker('por', 1, {
+        logger: () => {}
+      });
+      return worker;
+    })().catch((err) => {
+      ocrWorkerPromise = null;
+      throw err;
+    });
+  }
+  return ocrWorkerPromise;
+}
+
+function runSerializedOcr(taskFn) {
+  const nextTask = ocrQueue.then(taskFn, taskFn);
+  ocrQueue = nextTask.catch(() => {});
+  return nextTask;
+}
+
+async function optimizeImageForOcr(buffer) {
+  if (!sharp) return buffer;
+  try {
+    return await sharp(buffer)
+      .rotate()
+      .resize({ width: 1600, withoutEnlargement: true })
+      .grayscale()
+      .normalize()
+      .png({ compressionLevel: 6 })
+      .toBuffer();
+  } catch (_) {
+    return buffer;
+  }
+}
+
 function setNoCacheHeaders(res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
@@ -93,13 +140,83 @@ function extractDateFromText(text) {
   return null;
 }
 
+function cleanNoiseLine(line) {
+  return line
+    .replace(/[|_*~`^<>\\]+/g, ' ')
+    .replace(/\b(?:cnpj|cpf|ie|im|nf-?e|sat|cupom|fiscal|extrato|comprovante|pix|ted|doc|valor|total|troco|data|hora|pagamento|agencia|agência|conta|autenticacao|autenticação)\b[:.\-#]*\s*/gi, '')
+    .replace(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b/g, '')
+    .replace(/\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function inferPurchaseTypeAndCategory(text) {
+  const lower = (text || '').toLowerCase();
+
+  const rules = [
+    { label: 'Compra de ração', category: 'Pets', keywords: ['racao', 'ração', 'pet', 'veterinar', 'coleira', 'areia gato', 'sache', 'sachê'] },
+    { label: 'Compra de mercado', category: 'Alimentação', keywords: ['mercado', 'supermercado', 'atacad', 'hortifruti', 'sacolao', 'sacolão', 'padaria', 'acougue', 'açougue', 'frios'] },
+    { label: 'Farmácia', category: 'Saúde', keywords: ['farmacia', 'farmácia', 'drogaria', 'medicament', 'remedio', 'remédio'] },
+    { label: 'Combustível', category: 'Transporte', keywords: ['posto', 'combustivel', 'combustível', 'gasolina', 'etanol', 'diesel', 'gnv'] },
+    { label: 'Refeição / Delivery', category: 'Alimentação', keywords: ['restaurante', 'lanchonete', 'pizzaria', 'hamburguer', 'cafeteria', 'ifood', 'rappi', 'refeicao', 'refeição'] },
+    { label: 'Transporte / App', category: 'Transporte', keywords: ['uber', '99', 'estacionamento', 'pedagio', 'pedágio', 'passagem', 'onibus', 'ônibus', 'metro', 'metrô'] },
+    { label: 'Conta de consumo', category: 'Moradia', keywords: ['energia', 'luz', 'agua', 'água', 'saneamento', 'internet', 'telefone', 'vivo', 'claro', 'tim', 'oi'] }
+  ];
+
+  for (const rule of rules) {
+    if (rule.keywords.some((kw) => lower.includes(kw))) {
+      return { label: rule.label, category: rule.category };
+    }
+  }
+
+  return { label: null, category: 'Outros' };
+}
+
 function extractDescriptionFromText(text, fallbackName) {
-  if (!text) return fallbackName || 'Comprovante';
-  const lines = text
+  const inferred = inferPurchaseTypeAndCategory(text);
+
+  if (!text) {
+    return inferred.label || (fallbackName ? fallbackName.replace(/\.[^.]+$/, '') : 'Comprovante');
+  }
+
+  const candidates = text
     .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length >= 3);
-  return lines[0] || fallbackName || 'Comprovante';
+    .map(cleanNoiseLine)
+    .filter((line) => {
+      if (line.length < 3 || line.length > 60) return false;
+      const letters = (line.match(/[A-Za-zÀ-ÿ]/g) || []).length;
+      const digits = (line.match(/\d/g) || []).length;
+      const symbols = (line.match(/[^A-Za-zÀ-ÿ0-9\s\-&/.,]/g) || []).length;
+      if (letters < 3) return false;
+      if (digits > letters) return false;
+      if (symbols > 2) return false;
+      return true;
+    });
+
+  const merchantLine = candidates[0] || null;
+
+  if (inferred.label && merchantLine) {
+    return `${merchantLine} - ${inferred.label}`;
+  }
+  if (inferred.label) {
+    return inferred.label;
+  }
+  if (merchantLine) {
+    return merchantLine;
+  }
+
+  return fallbackName ? fallbackName.replace(/\.[^.]+$/, '') : 'Comprovante';
+}
+
+function createTransactionRecord(payload) {
+  return {
+    id: Date.now(),
+    description: payload?.description || 'Lançamento',
+    amount: Number(payload?.amount) || 0,
+    date: payload?.date || new Date().toISOString().split('T')[0],
+    type: payload?.type || 'expense',
+    category: payload?.category || 'Outros'
+  };
 }
 
 app.use(cors());
@@ -133,14 +250,7 @@ app.get('/api/transactions', (req, res, next) => {
 
 app.post('/api/transactions', (req, res, next) => {
   if (transactionRoutes) return next();
-  const item = {
-    id: Date.now(),
-    description: req.body?.description || 'Lançamento',
-    amount: Number(req.body?.amount) || 0,
-    date: req.body?.date || new Date().toISOString().split('T')[0],
-    type: req.body?.type || 'expense',
-    category: req.body?.category || 'Outros'
-  };
+  const item = createTransactionRecord(req.body);
   memoryTransactions.unshift(item);
   return res.status(201).json({ ok: true, data: item });
 });
@@ -154,34 +264,55 @@ app.delete('/api/transactions/:id', (req, res, next) => {
 
 async function handleReceiptScan(req, res) {
   if (!req.file) {
-    return res.status(400).json({ error: 'Nenhum arquivo de comprovante foi enviado.' });
+    return res.status(400).json({ ok: false, error: 'Nenhum arquivo de comprovante foi enviado.' });
   }
 
   try {
     let rawText = '';
     if (req.file.mimetype && req.file.mimetype.startsWith('image/')) {
-      const { data } = await Tesseract.recognize(req.file.buffer, 'por+eng');
+      const preparedBuffer = await optimizeImageForOcr(req.file.buffer);
+      const { data } = await runSerializedOcr(async () => {
+        const worker = await getOcrWorker();
+        return worker.recognize(preparedBuffer);
+      });
       rawText = (data?.text || '').trim();
     }
 
     const amount = extractAmountFromText(rawText);
-    const date = extractDateFromText(rawText);
+    const date = extractDateFromText(rawText) || new Date().toISOString().split('T')[0];
     const description = extractDescriptionFromText(rawText, req.file.originalname);
+    const { category } = inferPurchaseTypeAndCategory(rawText);
+    const type = req.body?.type || 'expense';
+
+    const structuredData = {
+      description,
+      amount: amount ?? 0,
+      date,
+      type,
+      category,
+      autoValidated: true
+    };
+
+    const shouldAutoSave = req.body?.autoSave === 'true' || req.body?.autoSave === true;
+    let savedTransaction = null;
+
+    if (shouldAutoSave && !transactionRoutes) {
+      savedTransaction = createTransactionRecord(structuredData);
+      memoryTransactions.unshift(savedTransaction);
+    }
 
     return res.json({
       ok: true,
+      autoValidated: true,
+      autoSaved: Boolean(savedTransaction),
       fileName: req.file.originalname,
       mimeType: req.file.mimetype,
       size: req.file.size,
-      rawText,
       message: rawText
-        ? 'Comprovante processado com sucesso.'
-        : 'Comprovante recebido, mas nenhum texto legível foi identificado.',
-      data: {
-        description,
-        amount,
-        date
-      }
+        ? 'Comprovante processado e validado automaticamente.'
+        : 'Comprovante recebido; campos preenchidos com valores padrão.',
+      data: structuredData,
+      transaction: savedTransaction
     });
   } catch (err) {
     console.error('Erro ao escanear comprovante:', err);

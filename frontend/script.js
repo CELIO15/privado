@@ -1543,7 +1543,7 @@ function switchSection(targetKey) {
   ensureSidebarVisible();
 
   const navItems = Array.from(
-    document.querySelectorAll('.nav-item, .sidebar-nav button, .sidebar-nav a')
+    document.querySelectorAll('.nav-item, .sidebar-nav button, .sidebar-nav a, .sidebar button, .sidebar a')
   );
   navItems.forEach((item) => {
     const itemKey = normalizeSectionKey(itemAttrOrText(item));
@@ -1594,33 +1594,39 @@ function switchSection(targetKey) {
   }
 }
 
-function initNavigation() {
-  ensureSidebarVisible();
-
-  const navItems = Array.from(
-    document.querySelectorAll('.nav-item, .sidebar-nav button, .sidebar-nav a')
-  );
-  navItems.forEach((item) => {
-    item.addEventListener('click', (event) => {
-      event.preventDefault();
-      const key = itemAttrOrText(item);
-      switchSection(key);
-    });
-  });
-
-  const activeItem = navItems.find((item) => item.classList.contains('active')) || navItems[0];
-  const initialKey = activeItem ? itemAttrOrText(activeItem) : 'dashboard';
-
-  switchSection(initialKey);
-}
-
 function itemAttrOrText(item) {
   return (
     item.getAttribute('data-section') ||
     item.getAttribute('data-target') ||
     item.getAttribute('href')?.replace('#', '') ||
-    item.textContent
+    (item.textContent || '').trim()
   );
+}
+
+function initNavigation() {
+  ensureSidebarVisible();
+
+  const navContainer = document.querySelector('.sidebar') || document.body;
+  navContainer.addEventListener('click', (event) => {
+    const target = event.target.closest('button, a');
+    if (!target) return;
+
+    const isSidebarOrNav = target.closest('.sidebar, nav, .menu');
+    if (!isSidebarOrNav) return;
+
+    const key = itemAttrOrText(target);
+    if (key) {
+      event.preventDefault();
+      switchSection(key);
+    }
+  });
+
+  const activeItem =
+    document.querySelector('.sidebar .nav-item.active, .sidebar-nav .active, .nav-item.active') ||
+    document.querySelector('button[data-section], a[data-section], .sidebar .nav-item');
+  const initialKey = activeItem ? itemAttrOrText(activeItem) : 'dashboard';
+
+  switchSection(initialKey);
 }
 
 function showMainAppScreen() {

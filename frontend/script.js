@@ -1232,4 +1232,744 @@ function parseVoiceCommand(transcript) {
   };
 }
 
-function setVoiceStatus(
+function setVoiceStatus(message, isListening = false) {
+  const statusEl =
+    document.getElementById('voice-status') ||
+    document.querySelector('.voice-status-inline');
+  if (statusEl) {
+    statusEl.textContent = message;
+  }
+
+  const waves = document.querySelectorAll('.voice-waves');
+  waves.forEach((w) => w.classList.toggle('active', isListening));
+}
+
+function updateVoiceTranscriptDisplay(text) {
+  lastRecognizedVoiceText = text;
+  const transcriptEl =
+    document.getElementById('voice-transcript') ||
+    document.getElementById('voice-result-text');
+  if (transcriptEl) {
+    transcriptEl.textContent = text;
+  }
+}
+
+function applyVoiceParsedToForm(parsed) {
+  const form = findTransactionForm();
+  const { elements } = readTransactionFormValues(form);
+
+  if (elements.descEl && parsed.description) {
+    elements.descEl.value = parsed.description;
+  }
+  if (elements.amountEl && parsed.amount > 0) {
+    elements.amountEl.value = String(parsed.amount);
+  }
+  if (elements.dateEl && parsed.date) {
+    elements.dateEl.value = parsed.date;
+    syncDateHasValueAttr(elements.dateEl);
+  }
+  if (elements.typeEl && parsed.type) {
+    const options = Array.from(elements.typeEl.options || []);
+    const matched = options.find((opt) => {
+      const v = (opt.value || '').toLowerCase();
+      const t = (opt.textContent || '').toLowerCase();
+      if (parsed.type === 'income') return v.includes('income') || t.includes('entrada') || t.includes('receita');
+      if (parsed.type === 'investment') return v.includes('invest') || t.includes('invest');
+      return v.includes('expense') || t.includes('saida') || t.includes('saída') || t.includes('despesa');
+    });
+    if (matched) elements.typeEl.value = matched.value;
+  }
+  if (elements.categoryEl && parsed.category) {
+    const options = Array.from(elements.categoryEl.options || []);
+    const matchedCat = options.find((opt) =>
+      (opt.value || opt.textContent || '').toLowerCase().includes(parsed.category.toLowerCase())
+    );
+    if (matchedCat) elements.categoryEl.value = matchedCat.value;
+  }
+  if (elements.installmentsEl && parsed.installments) {
+    elements.installmentsEl.value = String(parsed.installments);
+  }
+}
+
+function handleVoiceButtonClick() {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  if (!SpeechRecognition) {
+    setVoiceStatus('Reconhecimento de voz não suportado neste navegador.');
+    alert('Seu navegador não suporta reconhecimento de voz nativo. Use Google Chrome ou Edge.');
+    return;
+  }
+
+  if (isRecordingVoice && speechRecognitionInstance) {
+    speechRecognitionInstance.stop();
+    return;
+  }
+
+  const recognition = new SpeechRecognition();
+  recognition.lang = 'pt-BR';
+  recognition.interimResults = false;
+  recognition.maxAlternatives = 1;
+
+  recognition.onstart = () => {
+    isRecordingVoice = true;
+    setVoiceStatus('Ouvindo... fale o lançamento (ex: "Mercado 120 reais").', true);
+  };
+
+  recognition.onresult = async (event) => {
+    const transcript = event.results?.[0]?.[0]?.transcript || '';
+    updateVoiceTranscriptDisplay(transcript);
+    const parsed = parseVoiceCommand(transcript);
+    applyVoiceParsedToForm(parsed);
+
+    if (parsed.amount > 0) {
+      await createTransactionEntry(parsed);
+      renderTransactionsTable();
+      const form = findTransactionForm();
+      const { elements } = readTransactionFormValues(form);
+      resetTransactionFormFields(form, elements);
+      setVoiceStatus(`Lançamento salvo por voz: "${parsed.description}" (${formatCurrency(parsed.amount, false)}).`, false);
+    } else {
+      setVoiceStatus(`Reconhecido: "${transcript}". Complete o valor para salvar.`, false);
+    }
+  };
+
+  recognition.onerror = (event) => {
+    isRecordingVoice = false;
+    setVoiceStatus(`Erro no microfone: ${event.error || 'não foi possível capturar áudio'}.`, false);
+  };
+
+  recognition.onend = () => {
+    isRecordingVoice = false;
+    speechRecognitionInstance = null;
+    const statusEl =
+      document.getElementById('voice-status') ||
+      document.querySelector('.voice-status-inline');
+    if (statusEl && statusEl.textContent.startsWith('Ouvindo...')) {
+      setVoiceStatus('Microfone pronto.', false);
+    }
+  };
+
+  speechRecognitionInstance = recognition;
+  recognition.start();
+}
+
+function initVoiceControls() {
+  const voiceBtns = Array.from(
+    document.querySelectorAll(
+      '#voice-btn, #start-voice-btn, .voice-inline-trigger, [data-voice-trigger="true"]'
+    )
+  );
+
+  voiceBtns.forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      handleVoiceButtonClick();
+    });
+  });
+
+  const applyVoiceBtn = document.getElementById('apply-voice-btn');
+  if (applyVoiceBtn) {
+    applyVoiceBtn.addEventListener('click', async () => {
+      if (!lastRecognizedVoiceText) return;
+      const parsed = parseVoiceCommand(lastRecognizedVoiceText);
+      applyVoiceParsedToForm(parsed);
+      if (parsed.amount > 0) {
+        await createTransactionEntry(parsed);
+        renderTransactionsTable();
+        const form = findTransactionForm();
+        const { elements } = readTransactionFormValues(form);
+        resetTransactionFormFields(form, elements);
+      }
+    });
+  }
+
+  setVoiceStatus('Microfone pronto.', false);
+}
+
+function renderTransactionsTable() {
+  const tbody = document.getElementById('transactions-tbody');
+  const filtered = getFilteredTransactions();
+
+  updateSummaryCards(filtered);
+  renderInstallmentsSection();
+  renderGoalsSection();
+
+  if (!tbody) return;
+  tbody.innerHTML = '';
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="6" style="text-align: center; color: var(--text-muted);">
+          Nenhum lançamento encontrado.
+        </td>
+      </tr>
+    `;
+    return;
+  }
+
+  const typeLabels = {
+    income: 'Entrada',
+    expense: 'Saída',
+    investment: 'Investimento'
+  };
+
+  filtered.forEach((item) => {
+    const icon = getCategoryIcon(item.category);
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${formatDateBr(item.date)}</td>
+      <td>${item.description}</td>
+      <td><span style="display: inline-flex; align-items: center; gap: 6px;">${icon}${item.category}</span></td>
+      <td>${typeLabels[item.type] || item.type}</td>
+      <td>${formatCurrency(item.amount, false)}</td>
+      <td class="no-print">
+        <button type="button" class="btn-secondary delete-tx-btn" data-id="${item.id}" style="padding: 5px 10px; font-size: 0.8rem;">
+          Excluir
+        </button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+
+  tbody.querySelectorAll('.delete-tx-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-id');
+      transactions = transactions.filter((t) => String(t.id) !== String(id));
+      saveTransactions();
+      renderTransactionsTable();
+      try {
+        await deleteTransactionOnApi(id);
+      } catch (err) {
+        console.warn('Erro ao excluir na API:', err.message);
+      }
+    });
+  });
+}
+
+function getPlanRemainingInfo(plan) {
+  const totalInstallments = Number(plan.totalInstallments) || 1;
+  const paidCount = Math.min(totalInstallments, Math.max(0, Number(plan.paidInstallments) || 0));
+  const remainingInstallments = Math.max(0, totalInstallments - paidCount);
+
+  let remainingAmount = 0;
+  if (Array.isArray(plan.installmentsList) && plan.installmentsList.length > 0) {
+    remainingAmount = plan.installmentsList
+      .filter((item) => !item.paid)
+      .reduce((acc, item) => acc + (Number(item.amount) || 0), 0);
+  } else {
+    remainingAmount = remainingInstallments * (Number(plan.monthlyAmount) || 0);
+  }
+
+  return {
+    paidCount,
+    remainingInstallments,
+    remainingAmount: Number(remainingAmount.toFixed(2))
+  };
+}
+
+function renderInstallmentsSection() {
+  const container = document.getElementById('installments-list');
+  if (!container) return;
+
+  container.innerHTML = '';
+
+  if (installmentPlans.length === 0) {
+    container.innerHTML = `
+      <p style="color: var(--text-muted); font-size: 0.9rem;">
+        Nenhuma compra parcelada cadastrada ainda.
+      </p>
+    `;
+    return;
+  }
+
+  installmentPlans.forEach((plan) => {
+    const { remainingInstallments, remainingAmount } = getPlanRemainingInfo(plan);
+    const icon = getCategoryIcon(plan.category);
+    const isFinished = remainingInstallments === 0;
+
+    const card = document.createElement('div');
+    card.className = 'summary-card';
+    card.style.gap = '10px';
+    card.innerHTML = `
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
+        <div>
+          <span style="display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 0.8rem;">
+            ${icon}${plan.category || 'Outros'}
+          </span>
+          <strong style="display: block; font-size: 1rem; margin-top: 2px;">${plan.description}</strong>
+        </div>
+        <div style="display: flex; align-items: center; gap: 6px;">
+          <span style="padding: 3px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; background: ${isFinished ? 'rgba(34, 197, 94, 0.16)' : 'rgba(59, 130, 246, 0.16)'}; color: ${isFinished ? '#86efac' : '#93c5fd'};">
+            ${plan.totalInstallments}x
+          </span>
+          <button
+            type="button"
+            class="delete-plan-btn"
+            data-plan-id="${plan.id}"
+            title="Excluir plano"
+            aria-label="Excluir plano"
+            style="padding: 3px 6px; font-size: 0.9rem; line-height: 1; border-radius: 6px; background: transparent; border: none; color: var(--text-muted); cursor: pointer;"
+          >
+            🗑️
+          </button>
+        </div>
+      </div>
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-top: 6px; border-top: 1px solid var(--border); font-size: 0.85rem;">
+        <div>
+          <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">VALOR TOTAL</span>
+          <strong>${formatCurrency(plan.totalAmount, false)}</strong>
+        </div>
+        <div>
+          <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">VALOR DA PARCELA</span>
+          <strong>${formatCurrency(plan.monthlyAmount, false)}</strong>
+        </div>
+        <div>
+          <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">PARCELAS RESTANTES</span>
+          <strong>${isFinished ? '0 restantes (Quitado)' : `${remainingInstallments} de ${plan.totalInstallments}`}</strong>
+        </div>
+        <div>
+          <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">VALOR QUE RESTA</span>
+          <strong style="color: ${isFinished ? '#86efac' : '#fca5a5'};">${formatCurrency(remainingAmount, false)}</strong>
+        </div>
+      </div>
+
+      ${!isFinished ? `
+        <button type="button" class="btn-secondary pay-installment-btn" data-plan-id="${plan.id}" style="margin-top: 4px; padding: 7px 12px; font-size: 0.82rem;">
+          Registrar pagamento da próxima parcela
+        </button>
+      ` : ''}
+    `;
+
+    container.appendChild(card);
+  });
+
+  container.querySelectorAll('.pay-installment-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const planId = btn.getAttribute('data-plan-id');
+      payNextInstallment(planId);
+    });
+  });
+
+  container.querySelectorAll('.delete-plan-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const planId = btn.getAttribute('data-plan-id');
+      if (confirm('Deseja realmente excluir este plano de parcelamento?')) {
+        deleteInstallmentPlan(planId);
+      }
+    });
+  });
+}
+
+function findReceiptFileInput() {
+  return (
+    document.getElementById('receipt-file-input') ||
+    document.getElementById('receipt-input') ||
+    document.querySelector('input[type="file"][accept*="image"], input[type="file"]')
+  );
+}
+
+function cleanMerchantDescription(rawText, fallbackName) {
+  const cleaned = String(rawText || '')
+    .replace(/[^A-Za-zÀ-ÿ0-9\s\-]/g, ' ')
+    .replace(/\b(?:compra de ra[cç][aã]o|compra de mercado|farm[aá]cia|combust[ií]vel|refei[cç][aã]o)\b/gi, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  if (cleaned.length >= 2) {
+    return cleaned;
+  }
+
+  return fallbackName
+    ? fallbackName.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim()
+    : 'Comprovante';
+}
+
+function extractReceiptFields(payload, file) {
+  const src = payload?.data || payload?.extracted || payload?.receipt || payload || {};
+  const fallbackName = file?.name
+    ? file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim()
+    : 'Comprovante';
+
+  const rawDescription =
+    src.merchant ||
+    src.estabelecimento ||
+    src.description ||
+    src.title ||
+    fallbackName ||
+    'Comprovante';
+
+  const description = cleanMerchantDescription(rawDescription, fallbackName);
+
+  const amount = parseNumberValue(
+    src.amount ?? src.value ?? src.total ?? src.valor ?? src.price
+  );
+
+  const date = normalizeExtractedDate(src.date || src.data || '');
+
+  let type = String(src.type || src.tipo || 'expense').toLowerCase().trim();
+  if (type.includes('entrada') || type === 'income' || type === 'receita') {
+    type = 'income';
+  } else if (type.includes('invest')) {
+    type = 'investment';
+  } else {
+    type = 'expense';
+  }
+
+  const ocrFullText = [
+    src.rawText,
+    src.text,
+    src.ocrText,
+    src.fullText,
+    src.items,
+    Array.isArray(src.itens) ? src.itens.join(' ') : src.itens,
+    rawDescription
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const category = inferTransactionCategory({
+    description,
+    rawText: ocrFullText,
+    providedCategory: src.category || src.categoria || '',
+    type
+  });
+
+  return { description, amount, date, type, category };
+}
+
+function populateReceiptForm(extracted, form, elements) {
+  if (elements.descEl && extracted.description) {
+    elements.descEl.value = extracted.description;
+  }
+  if (elements.amountEl && extracted.amount > 0) {
+    elements.amountEl.value = String(extracted.amount);
+  }
+  if (elements.dateEl && extracted.date) {
+    elements.dateEl.value = extracted.date;
+    syncDateHasValueAttr(elements.dateEl);
+  }
+  if (elements.typeEl) {
+    elements.typeEl.value = extracted.type;
+  }
+  if (elements.categoryEl) {
+    const options = Array.from(elements.categoryEl.options || []);
+    const matched = options.find((opt) =>
+      (opt.value || opt.textContent || '').toLowerCase().includes(extracted.category.toLowerCase())
+    );
+    if (matched) elements.categoryEl.value = matched.value;
+  }
+  if (form) {
+    form.dispatchEvent(new Event('input', { bubbles: true }));
+    form.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+}
+
+async function handleScanReceiptClick(event) {
+  if (event) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  if (isScanningReceipt) {
+    return;
+  }
+
+  console.info('[scan-receipt] clique disparado em handleScanReceiptClick');
+
+  const input = findReceiptFileInput();
+  const file = input?.files?.[0];
+  if (!file) {
+    console.warn('[scan-receipt] nenhum arquivo selecionado no input de comprovante');
+    input?.click?.();
+    return;
+  }
+
+  isScanningReceipt = true;
+
+  console.info('[scan-receipt] arquivo selecionado:', {
+    name: file.name,
+    type: file.type,
+    size: file.size
+  });
+
+  const scanBtn =
+    document.getElementById('scan-receipt-btn') ||
+    event?.currentTarget ||
+    null;
+  const originalBtnText = scanBtn ? scanBtn.textContent : '';
+
+  if (scanBtn) {
+    scanBtn.disabled = true;
+    scanBtn.textContent = 'Escaneando...';
+  }
+
+  const fieldCandidates = ['receipt', 'file', 'image'];
+  let response = null;
+  let lastError = null;
+  const form = findTransactionForm();
+  const { elements } = readTransactionFormValues(form);
+
+  try {
+    for (const fieldName of fieldCandidates) {
+      const formData = new FormData();
+      formData.append(fieldName, file);
+
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/scan-receipt`, {
+          method: 'POST',
+          body: formData
+        });
+        response = res;
+        console.info(`[scan-receipt] tentativa com campo "${fieldName}" -> HTTP ${res.status}`);
+
+        if (res.ok || res.status !== 400) {
+          break;
+        }
+      } catch (err) {
+        lastError = err;
+      }
+    }
+
+    if (!response) {
+      throw lastError || new Error('Não foi possível conectar ao servidor para escanear.');
+    }
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(`HTTP ${response.status} - ${errText}`);
+    }
+
+    const data = await response.json().catch(() => ({}));
+    console.info('[scan-receipt] payload retornado:', data);
+
+    const extracted = extractReceiptFields(data, file);
+
+    const alreadyHasTransaction =
+      Array.isArray(data?.transactions) ||
+      Boolean(data?.transaction) ||
+      Boolean(data?.created) ||
+      data?.saved === true ||
+      data?.autoSaved === true;
+
+    if (!alreadyHasTransaction) {
+      populateReceiptForm(extracted, form, elements);
+
+      if (extracted.amount > 0) {
+        await createTransactionEntry({
+          description: extracted.description,
+          amount: extracted.amount,
+          date: extracted.date,
+          type: extracted.type,
+          category: extracted.category,
+          installments: 1
+        });
+      }
+    }
+
+    await fetchTransactionsFromApi();
+    renderTransactionsTable();
+    resetTransactionFormFields(form, elements);
+  } catch (error) {
+    console.error('[scan-receipt] erro no envio/processamento:', error);
+  } finally {
+    isScanningReceipt = false;
+    if (scanBtn) {
+      scanBtn.disabled = false;
+      scanBtn.textContent = originalBtnText || 'Escanear Comprovante';
+    }
+  }
+}
+
+function initReceiptScanner() {
+  const scanBtn =
+    document.getElementById('scan-receipt-btn') ||
+    document.querySelector('.scan-receipt-btn');
+
+  if (scanBtn) {
+    scanBtn.addEventListener('click', handleScanReceiptClick);
+  } else {
+    console.warn('[scan-receipt] botão de escanear comprovante não encontrado no DOM');
+  }
+}
+
+function normalizeSectionKey(raw) {
+  const clean = (raw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+
+  if (clean.includes('dashboard') || clean === 'inicio' || clean === 'resumo') return 'dashboard';
+  if (clean.includes('lancamento') || clean.includes('transac')) return 'transactions';
+  if (clean.includes('parcel')) return 'installments';
+  if (clean.includes('meta')) return 'goals';
+  if (clean.includes('plano')) return 'plans';
+  return clean;
+}
+
+function getAllSections() {
+  return Array.from(
+    document.querySelectorAll('.app-section, [data-section], section[id$="-section"]')
+  );
+}
+
+function resolveSectionElement(key) {
+  const candidates = [`${key}-section`, `section-${key}`, key];
+
+  for (const id of candidates) {
+    const el = document.getElementById(id);
+    if (el) return el;
+  }
+
+  const byAttr = document.querySelector(`[data-section="${key}"]`);
+  if (byAttr) return byAttr;
+
+  const sections = getAllSections();
+  return (
+    sections.find((sec) => {
+      const secId = (sec.id || '').toLowerCase();
+      const secData = (sec.getAttribute('data-section') || '').toLowerCase();
+      return secId.includes(key) || secData.includes(key);
+    }) || null
+  );
+}
+
+function ensureSidebarVisible() {
+  const sidebar = document.querySelector('.sidebar');
+  if (!sidebar) return;
+  sidebar.style.removeProperty('display');
+  sidebar.style.visibility = 'visible';
+  sidebar.style.opacity = '1';
+  if (getComputedStyle(sidebar).display === 'none') {
+    sidebar.style.display = 'flex';
+  }
+}
+
+function switchSection(targetKey) {
+  const key = normalizeSectionKey(targetKey);
+  if (!key) return;
+
+  ensureSidebarVisible();
+
+  const navItems = Array.from(
+    document.querySelectorAll('.nav-item, .sidebar-nav button, .sidebar-nav a, .sidebar button, .sidebar a')
+  );
+  navItems.forEach((item) => {
+    const itemKey = normalizeSectionKey(itemAttrOrText(item));
+    item.classList.toggle('active', itemKey === key);
+  });
+
+  const sections = getAllSections();
+  const targetSection = resolveSectionElement(key);
+
+  if (sections.length > 0) {
+    sections.forEach((sec) => {
+      const isMatch = targetSection
+        ? sec === targetSection
+        : normalizeSectionKey(sec.id || sec.getAttribute('data-section') || '') === key;
+
+      if (isMatch) {
+        sec.style.display = 'flex';
+        sec.classList.add('active');
+        sec.removeAttribute('hidden');
+      } else {
+        sec.style.display = 'none';
+        sec.classList.remove('active');
+      }
+    });
+  }
+
+  const titleMap = {
+    dashboard: 'Dashboard',
+    transactions: 'Lançamentos',
+    installments: 'Parcelados',
+    goals: 'Metas',
+    plans: 'Planos'
+  };
+
+  const topbarTitle = document.querySelector('.topbar h1');
+  if (topbarTitle && titleMap[key]) {
+    topbarTitle.textContent = titleMap[key];
+  }
+
+  if (key === 'dashboard' || key === 'transactions') {
+    renderTransactionsTable();
+  }
+  if (key === 'installments') {
+    renderInstallmentsSection();
+  }
+  if (key === 'goals') {
+    renderGoalsSection();
+  }
+}
+
+function itemAttrOrText(item) {
+  return (
+    item.getAttribute('data-section') ||
+    item.getAttribute('data-target') ||
+    item.getAttribute('href')?.replace('#', '') ||
+    (item.textContent || '').trim()
+  );
+}
+
+function initNavigation() {
+  ensureSidebarVisible();
+
+  const navContainer = document.querySelector('.sidebar') || document.body;
+  navContainer.addEventListener('click', (event) => {
+    const target = event.target.closest('button, a');
+    if (!target) return;
+
+    const isSidebarOrNav = target.closest('.sidebar, nav, .menu');
+    if (!isSidebarOrNav) return;
+
+    const key = itemAttrOrText(target);
+    if (key) {
+      event.preventDefault();
+      switchSection(key);
+    }
+  });
+
+  const activeItem =
+    document.querySelector('.sidebar .nav-item.active, .sidebar-nav .active, .nav-item.active') ||
+    document.querySelector('button[data-section], a[data-section], .sidebar .nav-item');
+  const initialKey = activeItem ? itemAttrOrText(activeItem) : 'dashboard';
+
+  switchSection(initialKey);
+}
+
+function showMainAppScreen() {
+  const appScreen = document.getElementById('app-screen');
+  if (!appScreen) return;
+  appScreen.style.removeProperty('display');
+  if (getComputedStyle(appScreen).display === 'none') {
+    appScreen.style.display = window.innerWidth <= 900 ? 'flex' : 'grid';
+  }
+  ensureSidebarVisible();
+}
+
+function initPage() {
+  loadGoals();
+  loadInstallmentPlans();
+  transactions = loadLocalTransactions();
+
+  showMainAppScreen();
+  initNavigation();
+  initTransactionForm();
+  initDateFilters();
+  initBalanceToggle();
+  initVoiceControls();
+  initGoalsForm();
+  initReceiptScanner();
+
+  renderTransactionsTable();
+  fetchTransactionsFromApi().then(() => renderTransactionsTable());
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initPage);
+} else {
+  initPage();
+}

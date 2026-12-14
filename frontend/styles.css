@@ -212,25 +212,28 @@ body::after {
   gap: 8px;
 }
 
-.nav-item {
+.nav-item,
+.sidebar-nav button.nav-item {
   width: 100%;
-  text-align: left;
+  text-align: left !important;
   padding: 11px 14px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
+  background: transparent !important;
+  color: var(--text-secondary) !important;
   font-size: 0.92rem;
   cursor: pointer;
   transition: all 0.2s ease;
-  display: block;
+  display: block !important;
+  visibility: visible !important;
+  opacity: 1 !important;
 }
 
 .nav-item:hover,
 .nav-item.active {
-  background: rgba(37, 99, 235, 0.24);
+  background: rgba(37, 99, 235, 0.24) !important;
   border-color: rgba(110, 168, 255, 0.35);
-  color: var(--text-primary);
+  color: var(--text-primary) !important;
 }
 
 .sidebar-footer {
@@ -661,7 +664,7 @@ hr {
     width: 100%;
     min-height: auto;
     max-height: none;
-    overflow: visible;
+    overflow-y: visible;
     border-right: none;
     border-bottom: 1px solid var(--border);
     padding: 14px 16px;
@@ -678,10 +681,11 @@ hr {
     gap: 6px;
   }
 
-  .nav-item {
+  .nav-item,
+  .sidebar-nav button.nav-item {
     width: auto;
     flex: 1 1 auto;
-    text-align: center;
+    text-align: center !important;
     padding: 9px 12px;
   }
 

@@ -102,6 +102,15 @@ function saveFixedMonthlyIncome(value) {
   return fixedMonthlyIncome;
 }
 
+function formatFixedIncomeDisplayText() {
+  if (isBalanceHidden) {
+    return 'R$ ••••••';
+  }
+  return fixedMonthlyIncome > 0
+    ? formatCurrency(fixedMonthlyIncome, false)
+    : 'Não definida (padrão R$ 1.000,00)';
+}
+
 function ensureFixedIncomeControl() {
   const alertCardEl = document.getElementById('monthly-budget-alert');
   if (!alertCardEl) return null;
@@ -119,10 +128,10 @@ function ensureFixedIncomeControl() {
 
     container.innerHTML = `
       <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
-        <span style="font-size: 0.78rem; color: var(--text-secondary);">
-          Receita fixa mensal: <strong data-fixed-income-display="true" style="color: var(--text-primary);"></strong>
+        <span style="font-size: 0.84rem; color: var(--text-secondary);">
+          Receita fixa mensal: <strong data-fixed-income-display="true" style="color: var(--text-primary); font-size: 1.08rem;"></strong>
         </span>
-        <button type="button" class="btn-secondary" data-toggle-fixed-income="true" style="padding: 4px 10px; font-size: 0.76rem;">
+        <button type="button" class="btn-secondary" data-toggle-fixed-income="true" style="padding: 4px 10px; font-size: 0.78rem;">
           Configurar receita fixa
         </button>
       </div>
@@ -132,7 +141,7 @@ function ensureFixedIncomeControl() {
           inputmode="decimal"
           id="fixed-income-input"
           placeholder="Ex: 3500,00"
-          style="flex: 1; min-width: 120px; padding: 6px 10px; font-size: 0.84rem; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-input, rgba(15, 23, 42, 0.7)); color: var(--text-primary);"
+          style="flex: 1; min-width: 120px; padding: 6px 10px; font-size: 0.86rem; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-input, rgba(15, 23, 42, 0.7)); color: var(--text-primary);"
         />
         <button type="button" class="btn-primary" data-save-fixed-income="true" style="padding: 6px 12px; font-size: 0.8rem;">
           Salvar
@@ -173,8 +182,7 @@ function ensureFixedIncomeControl() {
 
   const displayEl = container.querySelector('[data-fixed-income-display="true"]');
   if (displayEl) {
-    displayEl.textContent =
-      fixedMonthlyIncome > 0 ? formatCurrency(fixedMonthlyIncome, true) : 'Não definida (padrão R$ 1.000,00)';
+    displayEl.textContent = formatFixedIncomeDisplayText();
   }
 
   return container;
@@ -415,7 +423,7 @@ function updateToggleBalanceButton() {
   const btn = document.getElementById('toggle-balance-btn');
   if (!btn) return;
   btn.textContent = isBalanceHidden ? '🙈' : '👁️';
-  btn.title = isBalanceHidden ? 'Mostrar saldo' : 'Ocultar saldo';
+  btn.title = isBalanceHidden ? 'Mostrar saldo e receita fixa' : 'Ocultar saldo e receita fixa';
 }
 
 function initBalanceToggle() {

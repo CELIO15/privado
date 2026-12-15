@@ -258,19 +258,35 @@ app.post('/api/transactions', (req, res, next) => {
 app.delete('/api/transactions/:id', (req, res, next) => {
   if (transactionRoutes) return next();
   const idx = memoryTransactions.findIndex((t) => String(t.id) === String(req.params.id));
-  if (idx !== -1) memoryTransactions.splice(idx, 1);
-  return res.json({ ok: true });
+  if (idx === -1) {
+    return res.status(404).json({ ok: false, error: 'Lançamento não encontrado.' });
+  }
+  memoryTransactions.splice(idx, 1);
+  return res.json({ ok: true, deletedId: req.params.id });
 });
 
+function resolveUploadedFile(req) {
+  if (req.file) return req.file;
+  if (Array.isArray(req.files) && req.files.length > 0) {
+    return (
+      req.files.find((f) => ['receipt', 'file', 'image', 'document'].includes(f.fieldname)) ||
+      req.files[0]
+    );
+  }
+  return null;
+}
+
 async function handleReceiptScan(req, res) {
-  if (!req.file) {
+  const uploadedFile = resolveUploadedFile(req);
+
+  if (!uploadedFile) {
     return res.status(400).json({ ok: false, error: 'Nenhum arquivo de comprovante foi enviado.' });
   }
 
   try {
     let rawText = '';
-    if (req.file.mimetype && req.file.mimetype.startsWith('image/')) {
-      const preparedBuffer = await optimizeImageForOcr(req.file.buffer);
+    if (uploadedFile.mimetype && uploadedFile.mimetype.startsWith('image/')) {
+      const preparedBuffer = await optimizeImageForOcr(uploadedFile.buffer);
       const { data } = await runSerializedOcr(async () => {
         const worker = await getOcrWorker();
         return worker.recognize(preparedBuffer);
@@ -280,7 +296,7 @@ async function handleReceiptScan(req, res) {
 
     const amount = extractAmountFromText(rawText);
     const date = extractDateFromText(rawText) || new Date().toISOString().split('T')[0];
-    const description = extractDescriptionFromText(rawText, req.file.originalname);
+    const description = extractDescriptionFromText(rawText, uploadedFile.originalname);
     const { category } = inferPurchaseTypeAndCategory(rawText);
     const type = req.body?.type || 'expense';
 
@@ -301,13 +317,13 @@ async function handleReceiptScan(req, res) {
       memoryTransactions.unshift(savedTransaction);
     }
 
-    return res.json({
+    return res.status(200).json({
       ok: true,
       autoValidated: true,
       autoSaved: Boolean(savedTransaction),
-      fileName: req.file.originalname,
-      mimeType: req.file.mimetype,
-      size: req.file.size,
+      fileName: uploadedFile.originalname,
+      mimeType: uploadedFile.mimetype,
+      size: uploadedFile.size,
       message: rawText
         ? 'Comprovante processado e validado automaticamente.'
         : 'Comprovante recebido; campos preenchidos com valores padrão.',
@@ -324,13 +340,24 @@ async function handleReceiptScan(req, res) {
   }
 }
 
-app.post('/api/ocr', upload.single('receipt'), handleReceiptScan);
-app.post('/api/scan-receipt', upload.single('receipt'), handleReceiptScan);
-app.post('/api/receipts/scan', upload.single('receipt'), handleReceiptScan);
+app.post('/api/ocr', upload.any(), handleReceiptScan);
+app.post('/api/scan-receipt', upload.any(), handleReceiptScan);
+app.post('/api/receipts/scan', upload.any(), handleReceiptScan);
 
-app.get('/', (req, res) => {
+app.use('/api', (req, res) => {
+  return res.status(404).json({
+    ok: false,
+    error: `Rota de API não encontrada: ${req.method} ${req.originalUrl}`
+  });
+});
+
+app.get('*', (req, res) => {
   setNoCacheHeaders(res);
-  res.sendFile(path.join(frontendDir, 'index.html'));
+  const indexPath = path.join(frontendDir, 'index.html');
+  if (fs.existsSync(indexPath)) {
+    return res.sendFile(indexPath);
+  }
+  return res.status(404).send('Frontend não encontrado.');
 });
 
 app.use((err, req, res, next) => {

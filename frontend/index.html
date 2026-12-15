@@ -320,14 +320,22 @@
       <!-- Seção Planos -->
       <section id="plans-section" class="app-section" style="display: none;">
         <div class="card">
-          <h2>Planos</h2>
-          <p style="color: var(--text-secondary); font-size: 0.92rem; margin-bottom: 18px;">
-            Escolha o plano desejado e clique em <strong>Fazer Upgrade</strong> para escolher a forma de pagamento.
+          <h2>Planos e Teste Grátis de 7 Dias</h2>
+          <p style="color: var(--text-secondary); font-size: 0.92rem; margin-bottom: 14px;">
+            Experimente gratuitamente por <strong>7 dias</strong> com alertas de teste e renovação via <strong>WhatsApp</strong>, ou escolha um plano para pagamento via <strong>PIX</strong> ou cartão.
           </p>
+
+          <div id="trial-status-banner" style="margin-bottom: 18px; padding: 12px 14px; border-radius: 10px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(52, 211, 153, 0.35); color: var(--text-primary); font-size: 0.88rem;">
+            <strong id="trial-status-text">Teste grátis de 7 dias disponível para ativação.</strong>
+          </div>
 
           <div class="plan-options" style="margin-bottom: 18px;">
             <label class="plan-card">
-              <input type="radio" name="plan" value="mensal" checked />
+              <input type="radio" name="plan" value="trial_7_days" checked />
+              <span>Teste Grátis (7 Dias)</span>
+            </label>
+            <label class="plan-card">
+              <input type="radio" name="plan" value="mensal" />
               <span>Plano Mensal</span>
             </label>
             <label class="plan-card">
@@ -336,14 +344,25 @@
             </label>
           </div>
 
-          <button
-            type="button"
-            id="open-checkout-btn"
-            onclick="const checkout = document.getElementById('checkout-panel'); checkout.style.display = 'block'; checkout.scrollIntoView({ behavior: 'smooth', block: 'nearest' });"
-            style="background: linear-gradient(135deg, #f59e0b, #ea580c); color: #111827; font-weight: 800; border: none; padding: 11px 20px; border-radius: 8px; cursor: pointer; box-shadow: 0 4px 14px rgba(245, 158, 11, 0.35);"
-          >
-            Fazer Upgrade
-          </button>
+          <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+            <button
+              type="button"
+              id="start-trial-7d-btn"
+              class="btn-primary"
+              style="padding: 11px 20px; border-radius: 8px; cursor: pointer;"
+            >
+              Ativar 7 Dias Grátis
+            </button>
+
+            <button
+              type="button"
+              id="open-checkout-btn"
+              onclick="const checkout = document.getElementById('checkout-panel'); checkout.style.display = 'block'; checkout.scrollIntoView({ behavior: 'smooth', block: 'nearest' });"
+              style="background: linear-gradient(135deg, #f59e0b, #ea580c); color: #111827; font-weight: 800; border: none; padding: 11px 20px; border-radius: 8px; cursor: pointer; box-shadow: 0 4px 14px rgba(245, 158, 11, 0.35);"
+            >
+              Fazer Upgrade
+            </button>
+          </div>
 
           <!-- Etapa interna de pagamento (exibida ao clicar em Fazer Upgrade) -->
           <div id="checkout-panel" style="display: none; margin-top: 22px; padding-top: 20px; border-top: 1px solid rgba(255, 255, 255, 0.12);">

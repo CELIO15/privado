@@ -12,7 +12,17 @@ try {
   // Opcional: se "sharp" não estiver instalado, segue com o buffer original
 }
 
+let nodemailer = null;
+try {
+  nodemailer = require('nodemailer');
+} catch (_) {
+  // Opcional: se "nodemailer" não estiver instalado, usa webhook HTTP ou fila local
+}
+
 const projectRoot = process.cwd();
+const dataDir = path.join(projectRoot, 'data');
+const subscriptionsFilePath = path.join(dataDir, 'subscriptions.json');
+const alertsFilePath = path.join(dataDir, 'subscription-alerts.json');
 
 function tryRequireRoute(routeFile) {
   const cleanRoute = routeFile.replace(/^\.?\//, '');
@@ -57,10 +67,43 @@ const upload = multer({
 });
 
 const memoryTransactions = [];
-const memorySubscriptions = [];
-const subscriptionAlerts = [];
 const ALERT_THRESHOLD_DAYS = 3;
 const CHECK_INTERVAL_MS = 60 * 60 * 1000; // Verifica a cada 1 hora
+
+function ensureDataDir() {
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
+}
+
+function readJsonArraySafe(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return [];
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (err) {
+    console.warn(`Aviso ao ler ${filePath}:`, err.message);
+    return [];
+  }
+}
+
+function writeJsonArraySafe(filePath, items) {
+  try {
+    ensureDataDir();
+    fs.writeFileSync(filePath, JSON.stringify(items, null, 2), 'utf8');
+  } catch (err) {
+    console.warn(`Aviso ao salvar ${filePath}:`, err.message);
+  }
+}
+
+const memorySubscriptions = readJsonArraySafe(subscriptionsFilePath);
+const subscriptionAlerts = readJsonArraySafe(alertsFilePath);
+
+function persistSubscriptionsState() {
+  writeJsonArraySafe(subscriptionsFilePath, memorySubscriptions);
+  writeJsonArraySafe(alertsFilePath, subscriptionAlerts.slice(0, 200));
+}
 
 // Worker persistente do Tesseract para evitar recarregar modelo a cada requisição
 let ocrWorkerPromise = null;
@@ -233,27 +276,62 @@ function diffDaysFromToday(isoDate) {
   return Math.round((targetDay.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 }
 
-function loadExternalSubscriptionsIfAny() {
-  const candidates = [
-    path.join(projectRoot, 'data', 'subscriptions.json'),
-    path.join(__dirname, 'data', 'subscriptions.json')
-  ];
-  const filePath = candidates.find((p) => fs.existsSync(p));
-  if (!filePath) return [];
-  try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch (err) {
-    console.warn('Aviso ao ler subscriptions.json:', err.message);
-    return [];
+function normalizeEmail(email) {
+  return String(email || '').trim().toLowerCase();
+}
+
+function isValidEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizeEmail(email));
+}
+
+function normalizePhone(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 10 || digits.length === 11) {
+    return `55${digits}`;
   }
+  return digits;
+}
+
+function isValidPhone(phone) {
+  const digits = normalizePhone(phone);
+  return digits.length >= 12 && digits.length <= 15;
+}
+
+function validateCheckoutPayload(payload) {
+  const errors = [];
+  const subscriberName = String(payload?.subscriberName || payload?.name || '').trim();
+  const email = normalizeEmail(payload?.subscriberEmail || payload?.email);
+  const phoneDigits = normalizePhone(payload?.subscriberPhone || payload?.phone || payload?.whatsapp);
+
+  if (!subscriberName || subscriberName.length < 2) {
+    errors.push('Nome do assinante é obrigatório.');
+  }
+  if (!isValidEmail(email)) {
+    errors.push('E-mail válido é obrigatório para comunicações e conformidade com a LGPD.');
+  }
+  if (!isValidPhone(phoneDigits)) {
+    errors.push('Número de telefone/WhatsApp válido (com DDD) é obrigatório para alertas e conformidade com a LGPD.');
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    subscriberName,
+    email,
+    phone: phoneDigits
+  };
 }
 
 function createSubscriptionRecord(payload) {
   const nowIso = new Date().toISOString().split('T')[0];
-  const trialDays = Number(payload?.trialDays) > 0 ? Number(payload.trialDays) : 7;
-  const isTrial = payload?.isTrial !== undefined ? Boolean(payload.isTrial) : true;
+  const checkoutMode = String(payload?.mode || payload?.checkoutType || '').toLowerCase();
+  const isTrial =
+    payload?.isTrial !== undefined
+      ? Boolean(payload.isTrial)
+      : checkoutMode === 'trial' || checkoutMode === 'free_trial' || checkoutMode === 'teste_7_dias';
+
+  const trialDays = isTrial ? (Number(payload?.trialDays) > 0 ? Number(payload.trialDays) : 7) : 0;
   const startDate = payload?.startDate || nowIso;
   const expiresAt =
     payload?.expiresAt ||
@@ -262,56 +340,146 @@ function createSubscriptionRecord(payload) {
 
   return {
     id: payload?.id || `sub_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-    subscriberName: payload?.subscriberName || payload?.name || 'Assinante',
-    subscriberEmail: payload?.subscriberEmail || payload?.email || null,
-    subscriberPhone: payload?.subscriberPhone || payload?.phone || null,
-    planName: payload?.planName || (isTrial ? `Teste ${trialDays} dias` : 'Assinatura Mensal'),
+    subscriberName: String(payload?.subscriberName || payload?.name || 'Assinante').trim(),
+    subscriberEmail: normalizeEmail(payload?.subscriberEmail || payload?.email) || null,
+    subscriberPhone: normalizePhone(payload?.subscriberPhone || payload?.phone || payload?.whatsapp) || null,
+    planName: payload?.planName || (isTrial ? `Teste Gratuito (${trialDays} dias)` : 'Assinatura Mensal'),
+    checkoutType: isTrial ? 'trial_7_days' : 'subscription_upgrade',
     isTrial,
     trialDays,
     status: payload?.status || 'active',
     startDate,
     expiresAt,
+    lgpdConsent: {
+      accepted: payload?.lgpdConsent !== false,
+      purpose:
+        payload?.lgpdPurpose ||
+        'Envio de avisos formais sobre vencimento do período de teste ou assinatura contratada.',
+      channels: ['email', 'whatsapp'],
+      recordedAt: payload?.consentTimestamp || new Date().toISOString()
+    },
     lastAlertSentAt: payload?.lastAlertSentAt || null,
     lastAlertDaysLeft: payload?.lastAlertDaysLeft ?? null
   };
 }
 
-function buildAlertMessage(sub, daysLeft) {
-  const labelPlano = sub.isTrial ? `período de teste (${sub.trialDays} dias)` : `assinatura (${sub.planName})`;
-  if (daysLeft < 0) {
-    return `ALERTA DE VENCIMENTO: O ${labelPlano} de ${sub.subscriberName} venceu há ${Math.abs(daysLeft)} dia(s) (${sub.expiresAt}).`;
-  }
+function buildFormalAlertMessages(sub, daysLeft) {
+  const tipoPrazo = sub.isTrial ? `período de teste de ${sub.trialDays} dias` : `assinatura (${sub.planName})`;
+  let situacaoPrazo = `vence em ${daysLeft} dia(s) (${sub.expiresAt})`;
   if (daysLeft === 0) {
-    return `ALERTA DE VENCIMENTO: O ${labelPlano} de ${sub.subscriberName} vence HOJE (${sub.expiresAt}).`;
+    situacaoPrazo = `vence HOJE (${sub.expiresAt})`;
+  } else if (daysLeft < 0) {
+    situacaoPrazo = `venceu há ${Math.abs(daysLeft)} dia(s) (${sub.expiresAt})`;
   }
-  return `ALERTA DE VENCIMENTO: Faltam ${daysLeft} dia(s) para o ${labelPlano} de ${sub.subscriberName} vencer (${sub.expiresAt}).`;
+
+  const whatsappText =
+    `Olá, ${sub.subscriberName}. Este é um aviso formal sobre o seu ${tipoPrazo}: ele ${situacaoPrazo}. ` +
+    `Caso deseje continuar sem interrupções, acesse sua conta para gerenciar seu plano. ` +
+    `(Comunicação realizada conforme consentimento registrado na LGPD para gestão do seu plano.)`;
+
+  const emailSubject = `Aviso de vencimento — ${sub.planName} (${sub.expiresAt})`;
+  const emailText =
+    `Prezado(a) ${sub.subscriberName},\n\n` +
+    `Informamos que o seu ${tipoPrazo} ${situacaoPrazo}.\n` +
+    `Para evitar a suspensão ou alteração do acesso, verifique as opções de renovação ou upgrade em sua conta.\n\n` +
+    `Finalidade do contato (LGPD): Notificação operacional sobre o prazo do seu teste ou assinatura.\n` +
+    `Atenciosamente,\nEquipe de Assinaturas`;
+
+  return { whatsappText, emailSubject, emailText };
 }
 
-function checkExpiringSubscriptions() {
-  const externalSubs = loadExternalSubscriptionsIfAny();
-  const combinedSubs = [...memorySubscriptions];
+async function dispatchExternalNotifications(sub, messages) {
+  const results = {
+    whatsapp: { status: 'queued', channel: 'whatsapp', recipient: sub.subscriberPhone },
+    email: { status: 'queued', channel: 'email', recipient: sub.subscriberEmail }
+  };
 
-  externalSubs.forEach((ext) => {
-    const normalized = createSubscriptionRecord(ext);
-    if (!combinedSubs.some((s) => String(s.id) === String(normalized.id))) {
-      combinedSubs.push(normalized);
+  if (process.env.WHATSAPP_WEBHOOK_URL && sub.subscriberPhone) {
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (process.env.WHATSAPP_API_TOKEN) {
+        headers.Authorization = `Bearer ${process.env.WHATSAPP_API_TOKEN}`;
+      }
+      const resp = await fetch(process.env.WHATSAPP_WEBHOOK_URL, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          phone: sub.subscriberPhone,
+          message: messages.whatsappText,
+          subscriptionId: sub.id,
+          lgpdPurpose: sub.lgpdConsent?.purpose
+        })
+      });
+      results.whatsapp.status = resp.ok ? 'sent' : `failed_${resp.status}`;
+    } catch (err) {
+      results.whatsapp.status = `error: ${err.message}`;
     }
-  });
+  }
 
+  if (process.env.EMAIL_WEBHOOK_URL && sub.subscriberEmail) {
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (process.env.EMAIL_API_TOKEN) {
+        headers.Authorization = `Bearer ${process.env.EMAIL_API_TOKEN}`;
+      }
+      const resp = await fetch(process.env.EMAIL_WEBHOOK_URL, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          to: sub.subscriberEmail,
+          subject: messages.emailSubject,
+          text: messages.emailText,
+          subscriptionId: sub.id,
+          lgpdPurpose: sub.lgpdConsent?.purpose
+        })
+      });
+      results.email.status = resp.ok ? 'sent' : `failed_${resp.status}`;
+    } catch (err) {
+      results.email.status = `error: ${err.message}`;
+    }
+  } else if (nodemailer && process.env.SMTP_HOST && sub.subscriberEmail) {
+    try {
+      const transporter = nodemailer.createTransport({
+        host: process.env.SMTP_HOST,
+        port: Number(process.env.SMTP_PORT || 587),
+        secure: process.env.SMTP_SECURE === 'true',
+        auth: process.env.SMTP_USER
+          ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
+          : undefined
+      });
+      await transporter.sendMail({
+        from: process.env.SMTP_FROM || process.env.SMTP_USER || 'no-reply@localhost',
+        to: sub.subscriberEmail,
+        subject: messages.emailSubject,
+        text: messages.emailText
+      });
+      results.email.status = 'sent';
+    } catch (err) {
+      results.email.status = `error: ${err.message}`;
+    }
+  }
+
+  return results;
+}
+
+async function checkExpiringSubscriptions() {
   const triggeredAlerts = [];
   const todayIso = new Date().toISOString().split('T')[0];
+  let mutated = false;
 
-  combinedSubs.forEach((sub) => {
-    if (!sub || sub.status === 'cancelled' || sub.status === 'canceled') return;
+  for (const sub of memorySubscriptions) {
+    if (!sub || sub.status === 'cancelled' || sub.status === 'canceled') continue;
     const daysLeft = diffDaysFromToday(sub.expiresAt);
-    if (daysLeft === null) return;
+    if (daysLeft === null) continue;
 
     if (daysLeft <= ALERT_THRESHOLD_DAYS) {
       const alreadyAlertedTodayForSameDay =
         sub.lastAlertSentAt === todayIso && sub.lastAlertDaysLeft === daysLeft;
 
       if (!alreadyAlertedTodayForSameDay) {
-        const message = buildAlertMessage(sub, daysLeft);
+        const messages = buildFormalAlertMessages(sub, daysLeft);
+        const delivery = await dispatchExternalNotifications(sub, messages);
+
         const alertEntry = {
           id: `alert_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
           subscriptionId: sub.id,
@@ -322,26 +490,31 @@ function checkExpiringSubscriptions() {
           isTrial: sub.isTrial,
           expiresAt: sub.expiresAt,
           daysLeft,
-          message,
+          lgpdConsent: sub.lgpdConsent,
+          messages,
+          delivery,
+          message: messages.whatsappText,
           createdAt: new Date().toISOString()
         };
 
-        console.warn(`[SUBSCRIPTION ALERT] ${message}`);
+        console.warn(`[SUBSCRIPTION ALERT] ${messages.whatsappText}`);
         subscriptionAlerts.unshift(alertEntry);
         if (subscriptionAlerts.length > 200) {
           subscriptionAlerts.length = 200;
         }
         triggeredAlerts.push(alertEntry);
 
-        const memTarget = memorySubscriptions.find((s) => String(s.id) === String(sub.id));
-        if (memTarget) {
-          memTarget.lastAlertSentAt = todayIso;
-          memTarget.lastAlertDaysLeft = daysLeft;
-          if (daysLeft < 0) memTarget.status = 'expired';
-        }
+        sub.lastAlertSentAt = todayIso;
+        sub.lastAlertDaysLeft = daysLeft;
+        if (daysLeft < 0) sub.status = 'expired';
+        mutated = true;
       }
     }
-  });
+  }
+
+  if (mutated) {
+    persistSubscriptionsState();
+  }
 
   return triggeredAlerts;
 }
@@ -484,9 +657,42 @@ if (transactionRoutes) app.use('/api/transactions', transactionRoutes);
 if (planRoutes) app.use('/api/plans', planRoutes);
 if (subscriptionRoutes) app.use('/api/subscriptions', subscriptionRoutes);
 
-app.get('/api/subscriptions', (req, res, next) => {
+async function handleCheckoutOrSubscriptionCreate(req, res) {
+  const check = validateCheckoutPayload(req.body);
+  if (!check.valid) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Dados obrigatórios para checkout e conformidade com a LGPD estão incompletos ou inválidos.',
+      details: check.errors
+    });
+  }
+
+  const record = createSubscriptionRecord({
+    ...req.body,
+    subscriberName: check.subscriberName,
+    subscriberEmail: check.email,
+    subscriberPhone: check.phone
+  });
+
+  memorySubscriptions.unshift(record);
+  persistSubscriptionsState();
+
+  const alerts = await checkExpiringSubscriptions();
+
+  return res.status(201).json({
+    ok: true,
+    subscription: {
+      ...record,
+      daysLeft: diffDaysFromToday(record.expiresAt),
+      expiringSoon: (diffDaysFromToday(record.expiresAt) ?? 999) <= ALERT_THRESHOLD_DAYS
+    },
+    alerts
+  });
+}
+
+app.get('/api/subscriptions', async (req, res, next) => {
   if (subscriptionRoutes) return next();
-  const alerts = checkExpiringSubscriptions();
+  const alerts = await checkExpiringSubscriptions();
   const enriched = memorySubscriptions.map((sub) => ({
     ...sub,
     daysLeft: diffDaysFromToday(sub.expiresAt),
@@ -497,22 +703,15 @@ app.get('/api/subscriptions', (req, res, next) => {
 
 app.post('/api/subscriptions', (req, res, next) => {
   if (subscriptionRoutes) return next();
-  const record = createSubscriptionRecord(req.body);
-  memorySubscriptions.unshift(record);
-  const alerts = checkExpiringSubscriptions();
-  return res.status(201).json({
-    ok: true,
-    subscription: {
-      ...record,
-      daysLeft: diffDaysFromToday(record.expiresAt),
-      expiringSoon: (diffDaysFromToday(record.expiresAt) ?? 999) <= ALERT_THRESHOLD_DAYS
-    },
-    alerts
-  });
+  return handleCheckoutOrSubscriptionCreate(req, res);
 });
 
-app.get('/api/subscriptions/alerts', (req, res) => {
-  const newAlerts = checkExpiringSubscriptions();
+app.post('/api/subscriptions/checkout', (req, res) => {
+  return handleCheckoutOrSubscriptionCreate(req, res);
+});
+
+app.get('/api/subscriptions/alerts', async (req, res) => {
+  const newAlerts = await checkExpiringSubscriptions();
   return res.json({
     ok: true,
     thresholdDays: ALERT_THRESHOLD_DAYS,

@@ -57,6 +57,10 @@ const upload = multer({
 });
 
 const memoryTransactions = [];
+const memorySubscriptions = [];
+const subscriptionAlerts = [];
+const ALERT_THRESHOLD_DAYS = 3;
+const CHECK_INTERVAL_MS = 60 * 60 * 1000; // Verifica a cada 1 hora
 
 // Worker persistente do Tesseract para evitar recarregar modelo a cada requisição
 let ocrWorkerPromise = null;
@@ -211,6 +215,137 @@ function addMonthsToIsoDate(isoDate, monthsToAdd) {
   return `${targetYear}-${mm}-${dd}`;
 }
 
+function addDaysToIsoDate(isoDate, daysToAdd) {
+  const base = isoDate ? new Date(`${isoDate}T12:00:00Z`) : new Date();
+  if (Number.isNaN(base.getTime())) {
+    return new Date().toISOString().split('T')[0];
+  }
+  base.setUTCDate(base.getUTCDate() + Number(daysToAdd || 0));
+  return base.toISOString().split('T')[0];
+}
+
+function diffDaysFromToday(isoDate) {
+  const target = new Date(`${isoDate}T00:00:00`);
+  if (Number.isNaN(target.getTime())) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const targetDay = new Date(target.getFullYear(), target.getMonth(), target.getDate());
+  return Math.round((targetDay.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+}
+
+function loadExternalSubscriptionsIfAny() {
+  const candidates = [
+    path.join(projectRoot, 'data', 'subscriptions.json'),
+    path.join(__dirname, 'data', 'subscriptions.json')
+  ];
+  const filePath = candidates.find((p) => fs.existsSync(p));
+  if (!filePath) return [];
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (err) {
+    console.warn('Aviso ao ler subscriptions.json:', err.message);
+    return [];
+  }
+}
+
+function createSubscriptionRecord(payload) {
+  const nowIso = new Date().toISOString().split('T')[0];
+  const trialDays = Number(payload?.trialDays) > 0 ? Number(payload.trialDays) : 7;
+  const isTrial = payload?.isTrial !== undefined ? Boolean(payload.isTrial) : true;
+  const startDate = payload?.startDate || nowIso;
+  const expiresAt =
+    payload?.expiresAt ||
+    payload?.expirationDate ||
+    (isTrial ? addDaysToIsoDate(startDate, trialDays) : addMonthsToIsoDate(startDate, 1));
+
+  return {
+    id: payload?.id || `sub_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    subscriberName: payload?.subscriberName || payload?.name || 'Assinante',
+    subscriberEmail: payload?.subscriberEmail || payload?.email || null,
+    subscriberPhone: payload?.subscriberPhone || payload?.phone || null,
+    planName: payload?.planName || (isTrial ? `Teste ${trialDays} dias` : 'Assinatura Mensal'),
+    isTrial,
+    trialDays,
+    status: payload?.status || 'active',
+    startDate,
+    expiresAt,
+    lastAlertSentAt: payload?.lastAlertSentAt || null,
+    lastAlertDaysLeft: payload?.lastAlertDaysLeft ?? null
+  };
+}
+
+function buildAlertMessage(sub, daysLeft) {
+  const labelPlano = sub.isTrial ? `período de teste (${sub.trialDays} dias)` : `assinatura (${sub.planName})`;
+  if (daysLeft < 0) {
+    return `ALERTA DE VENCIMENTO: O ${labelPlano} de ${sub.subscriberName} venceu há ${Math.abs(daysLeft)} dia(s) (${sub.expiresAt}).`;
+  }
+  if (daysLeft === 0) {
+    return `ALERTA DE VENCIMENTO: O ${labelPlano} de ${sub.subscriberName} vence HOJE (${sub.expiresAt}).`;
+  }
+  return `ALERTA DE VENCIMENTO: Faltam ${daysLeft} dia(s) para o ${labelPlano} de ${sub.subscriberName} vencer (${sub.expiresAt}).`;
+}
+
+function checkExpiringSubscriptions() {
+  const externalSubs = loadExternalSubscriptionsIfAny();
+  const combinedSubs = [...memorySubscriptions];
+
+  externalSubs.forEach((ext) => {
+    const normalized = createSubscriptionRecord(ext);
+    if (!combinedSubs.some((s) => String(s.id) === String(normalized.id))) {
+      combinedSubs.push(normalized);
+    }
+  });
+
+  const triggeredAlerts = [];
+  const todayIso = new Date().toISOString().split('T')[0];
+
+  combinedSubs.forEach((sub) => {
+    if (!sub || sub.status === 'cancelled' || sub.status === 'canceled') return;
+    const daysLeft = diffDaysFromToday(sub.expiresAt);
+    if (daysLeft === null) return;
+
+    if (daysLeft <= ALERT_THRESHOLD_DAYS) {
+      const alreadyAlertedTodayForSameDay =
+        sub.lastAlertSentAt === todayIso && sub.lastAlertDaysLeft === daysLeft;
+
+      if (!alreadyAlertedTodayForSameDay) {
+        const message = buildAlertMessage(sub, daysLeft);
+        const alertEntry = {
+          id: `alert_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          subscriptionId: sub.id,
+          subscriberName: sub.subscriberName,
+          subscriberEmail: sub.subscriberEmail,
+          subscriberPhone: sub.subscriberPhone,
+          planName: sub.planName,
+          isTrial: sub.isTrial,
+          expiresAt: sub.expiresAt,
+          daysLeft,
+          message,
+          createdAt: new Date().toISOString()
+        };
+
+        console.warn(`[SUBSCRIPTION ALERT] ${message}`);
+        subscriptionAlerts.unshift(alertEntry);
+        if (subscriptionAlerts.length > 200) {
+          subscriptionAlerts.length = 200;
+        }
+        triggeredAlerts.push(alertEntry);
+
+        const memTarget = memorySubscriptions.find((s) => String(s.id) === String(sub.id));
+        if (memTarget) {
+          memTarget.lastAlertSentAt = todayIso;
+          memTarget.lastAlertDaysLeft = daysLeft;
+          if (daysLeft < 0) memTarget.status = 'expired';
+        }
+      }
+    }
+  });
+
+  return triggeredAlerts;
+}
+
 function buildInstallmentsSchedule({ baseDescription, totalAmount, baseDate, count, startIndex = 1, type, category }) {
   const safeCount = Math.max(1, Number(count) || 1);
   const totalCents = Math.round((Number(totalAmount) || 0) * 100);
@@ -349,6 +484,43 @@ if (transactionRoutes) app.use('/api/transactions', transactionRoutes);
 if (planRoutes) app.use('/api/plans', planRoutes);
 if (subscriptionRoutes) app.use('/api/subscriptions', subscriptionRoutes);
 
+app.get('/api/subscriptions', (req, res, next) => {
+  if (subscriptionRoutes) return next();
+  const alerts = checkExpiringSubscriptions();
+  const enriched = memorySubscriptions.map((sub) => ({
+    ...sub,
+    daysLeft: diffDaysFromToday(sub.expiresAt),
+    expiringSoon: (diffDaysFromToday(sub.expiresAt) ?? 999) <= ALERT_THRESHOLD_DAYS
+  }));
+  return res.json({ ok: true, subscriptions: enriched, newAlerts: alerts });
+});
+
+app.post('/api/subscriptions', (req, res, next) => {
+  if (subscriptionRoutes) return next();
+  const record = createSubscriptionRecord(req.body);
+  memorySubscriptions.unshift(record);
+  const alerts = checkExpiringSubscriptions();
+  return res.status(201).json({
+    ok: true,
+    subscription: {
+      ...record,
+      daysLeft: diffDaysFromToday(record.expiresAt),
+      expiringSoon: (diffDaysFromToday(record.expiresAt) ?? 999) <= ALERT_THRESHOLD_DAYS
+    },
+    alerts
+  });
+});
+
+app.get('/api/subscriptions/alerts', (req, res) => {
+  const newAlerts = checkExpiringSubscriptions();
+  return res.json({
+    ok: true,
+    thresholdDays: ALERT_THRESHOLD_DAYS,
+    alerts: subscriptionAlerts,
+    triggeredNow: newAlerts
+  });
+});
+
 app.get('/api/transactions', (req, res, next) => {
   if (transactionRoutes) return next();
   return res.json(memoryTransactions);
@@ -415,8 +587,6 @@ async function handleReceiptScan(req, res) {
         }
       : extractInstallmentInfoFromText(rawText);
 
-    // Se o valor lido já vier como valor de parcela ou valor total:
-    // Por padrão, se houver "10x" ou "10 parcelas" no comprovante, dividimos o valor total pelo número de parcelas.
     const { installments, installmentAmount } = buildInstallmentsSchedule({
       baseDescription: description,
       totalAmount: detectedAmount,
@@ -530,6 +700,10 @@ app.use((err, req, res, next) => {
 
 const server = app.listen(PORT, () => {
   console.log(`Servidor rodando em http://localhost:${PORT}`);
+  checkExpiringSubscriptions();
+  setInterval(() => {
+    checkExpiringSubscriptions();
+  }, CHECK_INTERVAL_MS);
 });
 
 server.requestTimeout = 120000;

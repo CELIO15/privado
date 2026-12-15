@@ -140,6 +140,109 @@ function extractDateFromText(text) {
   return null;
 }
 
+function extractInstallmentInfoFromText(text) {
+  if (!text) {
+    return {
+      isInstallment: false,
+      installmentCount: 1,
+      currentInstallment: 1
+    };
+  }
+
+  // Exemplos: "01/10", "parcela 2 de 10", "parc 10x", "10x sem juros", "em 10 parcelas"
+  const fractionMatch = text.match(/\b(?:parc(?:ela)?\.?\s*)?(\d{1,2})\s*(?:\/|de)\s*(\d{1,2})\b/i);
+  if (fractionMatch) {
+    const current = Number(fractionMatch[1]);
+    const total = Number(fractionMatch[2]);
+    if (total >= 2 && total <= 60 && current >= 1 && current <= total) {
+      return {
+        isInstallment: true,
+        installmentCount: total,
+        currentInstallment: current
+      };
+    }
+  }
+
+  const multiplierMatch = text.match(/\b(\d{1,2})\s*x\b/i);
+  if (multiplierMatch) {
+    const total = Number(multiplierMatch[1]);
+    if (total >= 2 && total <= 60) {
+      return {
+        isInstallment: true,
+        installmentCount: total,
+        currentInstallment: 1
+      };
+    }
+  }
+
+  const wordMatch = text.match(/\b(\d{1,2})\s*(?:parcelas?|vezes)\b/i);
+  if (wordMatch) {
+    const total = Number(wordMatch[1]);
+    if (total >= 2 && total <= 60) {
+      return {
+        isInstallment: true,
+        installmentCount: total,
+        currentInstallment: 1
+      };
+    }
+  }
+
+  return {
+    isInstallment: false,
+    installmentCount: 1,
+    currentInstallment: 1
+  };
+}
+
+function addMonthsToIsoDate(isoDate, monthsToAdd) {
+  const parts = String(isoDate || '').split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
+    return new Date().toISOString().split('T')[0];
+  }
+  const [year, month, day] = parts;
+  const targetMonthIndex = (month - 1) + monthsToAdd;
+  const targetYear = year + Math.floor(targetMonthIndex / 12);
+  const normalizedMonth = ((targetMonthIndex % 12) + 12) % 12;
+  const lastDayOfMonth = new Date(targetYear, normalizedMonth + 1, 0).getDate();
+  const safeDay = Math.min(day, lastDayOfMonth);
+
+  const mm = String(normalizedMonth + 1).padStart(2, '0');
+  const dd = String(safeDay).padStart(2, '0');
+  return `${targetYear}-${mm}-${dd}`;
+}
+
+function buildInstallmentsSchedule({ baseDescription, totalAmount, baseDate, count, startIndex = 1, type, category }) {
+  const safeCount = Math.max(1, Number(count) || 1);
+  const totalCents = Math.round((Number(totalAmount) || 0) * 100);
+  const baseCents = Math.floor(totalCents / safeCount);
+  const remainderCents = totalCents - (baseCents * safeCount);
+
+  const installments = [];
+  for (let i = 0; i < safeCount; i += 1) {
+    const installmentNumber = i + 1;
+    const centsForThis = i === safeCount - 1 ? baseCents + remainderCents : baseCents;
+    const installmentAmount = Number((centsForThis / 100).toFixed(2));
+    const dueDate = addMonthsToIsoDate(baseDate, i);
+
+    installments.push({
+      installmentNumber,
+      totalInstallments: safeCount,
+      label: `${installmentNumber}/${safeCount}`,
+      description: safeCount > 1 ? `${baseDescription} (${installmentNumber}/${safeCount})` : baseDescription,
+      amount: installmentAmount,
+      date: dueDate,
+      type,
+      category,
+      isCurrent: installmentNumber === startIndex
+    });
+  }
+
+  return {
+    installments,
+    installmentAmount: installments[0]?.amount ?? 0
+  };
+}
+
 function cleanNoiseLine(line) {
   return line
     .replace(/[|_*~`^<>\\]+/g, ' ')
@@ -208,14 +311,17 @@ function extractDescriptionFromText(text, fallbackName) {
   return fallbackName ? fallbackName.replace(/\.[^.]+$/, '') : 'Comprovante';
 }
 
-function createTransactionRecord(payload) {
+function createTransactionRecord(payload, offsetIndex = 0) {
   return {
-    id: Date.now(),
+    id: Date.now() + offsetIndex,
     description: payload?.description || 'Lançamento',
     amount: Number(payload?.amount) || 0,
     date: payload?.date || new Date().toISOString().split('T')[0],
     type: payload?.type || 'expense',
-    category: payload?.category || 'Outros'
+    category: payload?.category || 'Outros',
+    isInstallment: Boolean(payload?.isInstallment),
+    installmentNumber: payload?.installmentNumber ?? null,
+    totalInstallments: payload?.totalInstallments ?? null
   };
 }
 
@@ -294,15 +400,44 @@ async function handleReceiptScan(req, res) {
       rawText = (data?.text || '').trim();
     }
 
-    const amount = extractAmountFromText(rawText);
+    const detectedAmount = extractAmountFromText(rawText) ?? 0;
     const date = extractDateFromText(rawText) || new Date().toISOString().split('T')[0];
     const description = extractDescriptionFromText(rawText, uploadedFile.originalname);
     const { category } = inferPurchaseTypeAndCategory(rawText);
     const type = req.body?.type || 'expense';
 
+    const requestedInstallments = Number(req.body?.installments || req.body?.installmentCount || 0);
+    const installmentInfo = requestedInstallments >= 2 && requestedInstallments <= 60
+      ? {
+          isInstallment: true,
+          installmentCount: requestedInstallments,
+          currentInstallment: 1
+        }
+      : extractInstallmentInfoFromText(rawText);
+
+    // Se o valor lido já vier como valor de parcela ou valor total:
+    // Por padrão, se houver "10x" ou "10 parcelas" no comprovante, dividimos o valor total pelo número de parcelas.
+    const { installments, installmentAmount } = buildInstallmentsSchedule({
+      baseDescription: description,
+      totalAmount: detectedAmount,
+      baseDate: date,
+      count: installmentInfo.installmentCount,
+      startIndex: installmentInfo.currentInstallment,
+      type,
+      category
+    });
+
     const structuredData = {
-      description,
-      amount: amount ?? 0,
+      description: installmentInfo.isInstallment
+        ? `${description} (${installmentInfo.installmentCount}x de R$ ${installmentAmount.toFixed(2)})`
+        : description,
+      baseDescription: description,
+      amount: installmentInfo.isInstallment ? installmentAmount : detectedAmount,
+      totalAmount: detectedAmount,
+      installmentAmount,
+      isInstallment: installmentInfo.isInstallment,
+      installmentCount: installmentInfo.installmentCount,
+      installments,
       date,
       type,
       category,
@@ -310,25 +445,50 @@ async function handleReceiptScan(req, res) {
     };
 
     const shouldAutoSave = req.body?.autoSave === 'true' || req.body?.autoSave === true;
-    let savedTransaction = null;
+    const createdTransactions = [];
 
     if (shouldAutoSave && !transactionRoutes) {
-      savedTransaction = createTransactionRecord(structuredData);
-      memoryTransactions.unshift(savedTransaction);
+      if (installmentInfo.isInstallment && installments.length > 1) {
+        installments.forEach((inst, idx) => {
+          const record = createTransactionRecord(
+            {
+              description: inst.description,
+              amount: inst.amount,
+              date: inst.date,
+              type: inst.type,
+              category: inst.category,
+              isInstallment: true,
+              installmentNumber: inst.installmentNumber,
+              totalInstallments: inst.totalInstallments
+            },
+            idx
+          );
+          memoryTransactions.unshift(record);
+          createdTransactions.push(record);
+        });
+      } else {
+        const record = createTransactionRecord(structuredData, 0);
+        memoryTransactions.unshift(record);
+        createdTransactions.push(record);
+      }
     }
 
     return res.status(200).json({
       ok: true,
       autoValidated: true,
-      autoSaved: Boolean(savedTransaction),
+      autoSaved: createdTransactions.length > 0,
       fileName: uploadedFile.originalname,
       mimeType: uploadedFile.mimetype,
       size: uploadedFile.size,
       message: rawText
-        ? 'Comprovante processado e validado automaticamente.'
+        ? installmentInfo.isInstallment
+          ? `Comprovante parcelado em ${installmentInfo.installmentCount}x processado com sucesso.`
+          : 'Comprovante processado e validado automaticamente.'
         : 'Comprovante recebido; campos preenchidos com valores padrão.',
       data: structuredData,
-      transaction: savedTransaction
+      installments,
+      transaction: createdTransactions[0] || null,
+      transactions: createdTransactions
     });
   } catch (err) {
     console.error('Erro ao escanear comprovante:', err);

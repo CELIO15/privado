@@ -5,12 +5,13 @@ const path = require('path');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = path.join(__dirname, 'data');
 const SUBSCRIPTIONS_FILE = path.join(DATA_DIR, 'subscriptions.json');
 
 app.use(cors());
 app.use(express.json());
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(PUBLIC_DIR));
 
 function ensureStorageFile() {
   if (!fs.existsSync(DATA_DIR)) {
@@ -71,7 +72,9 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
     const now = new Date();
     const defaultDays = isTrial ? 7 : 30;
     const calculatedEnd = new Date(now.getTime() + defaultDays * 24 * 60 * 60 * 1000);
-    const expiresAt = body.expiresAt ? new Date(body.expiresAt).toISOString() : calculatedEnd.toISOString();
+    const expiresAt = body.expiresAt
+      ? new Date(body.expiresAt).toISOString()
+      : calculatedEnd.toISOString();
 
     const records = readSubscriptions();
     const existingIndex = records.findIndex(
@@ -89,9 +92,12 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
       mode,
       isTrial,
       planStatus: isTrial ? 'trial_7_days' : 'active_subscription',
-      planName: body.planName || (isTrial ? 'Teste Gratuito (7 dias)' : 'Assinatura Mensal'),
+      planName:
+        body.planName || (isTrial ? 'Teste Gratuito (7 dias)' : 'Assinatura Mensal'),
       startedAt: existingIndex >= 0 ? records[existingIndex].startedAt : now.toISOString(),
-      trialEndsAt: isTrial ? expiresAt : (records[existingIndex]?.trialEndsAt || null),
+      trialEndsAt: isTrial
+        ? expiresAt
+        : records[existingIndex]?.trialEndsAt || null,
       expiresAt,
       alerts: {
         trialWarningSent: false,
@@ -119,7 +125,9 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
     console.error('Erro em POST /api/subscriptions/checkout:', err);
     return res.status(500).json({ ok: false, error: 'Erro interno ao processar checkout.' });
   }
-});async function sendAlertNotification({ channel, record, alertType }) {
+});
+
+async function sendAlertNotification({ channel, record, alertType }) {
   // Integre aqui o seu provedor de WhatsApp (ex.: Evolution API / Twilio / Meta Cloud API)
   // e seu provedor de e-mail (ex.: Resend / Nodemailer / SendGrid).
   console.log(
@@ -142,15 +150,33 @@ async function checkExpiringSubscriptions() {
     const msRemaining = expMs - nowMs;
 
     // Aviso de fim do teste de 7 dias (faltando até 24h para encerrar)
-    if (record.isTrial && !record.alerts?.trialWarningSent && msRemaining > 0 && msRemaining <= oneDayMs) {
-      await sendAlertNotification({ channel: 'whatsapp+email', record, alertType: 'trial_expiring' });
+    if (
+      record.isTrial &&
+      !record.alerts?.trialWarningSent &&
+      msRemaining > 0 &&
+      msRemaining <= oneDayMs
+    ) {
+      await sendAlertNotification({
+        channel: 'whatsapp+email',
+        record,
+        alertType: 'trial_expiring'
+      });
       record.alerts = { ...(record.alerts || {}), trialWarningSent: true };
       changed = true;
     }
 
     // Aviso de renovação da assinatura (faltando até 3 dias para vencer)
-    if (!record.isTrial && !record.alerts?.renewalWarningSent && msRemaining > 0 && msRemaining <= 3 * oneDayMs) {
-      await sendAlertNotification({ channel: 'whatsapp+email', record, alertType: 'subscription_renewal' });
+    if (
+      !record.isTrial &&
+      !record.alerts?.renewalWarningSent &&
+      msRemaining > 0 &&
+      msRemaining <= 3 * oneDayMs
+    ) {
+      await sendAlertNotification({
+        channel: 'whatsapp+email',
+        record,
+        alertType: 'subscription_renewal'
+      });
       record.alerts = { ...(record.alerts || {}), renewalWarningSent: true };
       changed = true;
     }
@@ -169,6 +195,18 @@ app.get('/api/subscriptions', (req, res) => {
 app.post('/api/subscriptions/check-alerts', async (req, res) => {
   await checkExpiringSubscriptions();
   res.json({ ok: true, message: 'Verificação de alertas executada.' });
+});
+
+// Fallback para servir o front-end caso a rota não seja da API
+app.use((req, res, next) => {
+  if (req.path.startsWith('/api/')) {
+    return next();
+  }
+  const indexPath = path.join(PUBLIC_DIR, 'index.html');
+  if (fs.existsSync(indexPath)) {
+    return res.sendFile(indexPath);
+  }
+  return res.status(404).send('Arquivo index.html não encontrado na pasta public.');
 });
 
 // Verifica vencimentos a cada 1 hora enquanto o servidor estiver ativo

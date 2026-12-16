@@ -12,10 +12,16 @@ const CANDIDATE_DIRS = [
   __dirname
 ];
 
-const PUBLIC_DIR =
-  CANDIDATE_DIRS.find((dir) => fs.existsSync(path.join(dir, 'index.html'))) ||
-  path.join(__dirname, 'frontend');
+function resolveStaticDir() {
+  for (const dir of CANDIDATE_DIRS) {
+    if (fs.existsSync(path.join(dir, 'index.html'))) {
+      return dir;
+    }
+  }
+  return path.join(__dirname, 'frontend');
+}
 
+const PUBLIC_DIR = resolveStaticDir();
 const DATA_DIR = path.join(__dirname, 'data');
 const SUBSCRIPTIONS_FILE = path.join(DATA_DIR, 'subscriptions.json');
 
@@ -54,11 +60,13 @@ function normalizePhone(phone) {
 }
 
 app.get('/api/health', (req, res) => {
+  const indexPath = path.join(PUBLIC_DIR, 'index.html');
   res.json({
     ok: true,
     service: 'subscriptions-backend',
+    port: PORT,
     publicDir: PUBLIC_DIR,
-    indexExists: fs.existsSync(path.join(PUBLIC_DIR, 'index.html'))
+    indexExists: fs.existsSync(indexPath)
   });
 });
 
@@ -208,8 +216,8 @@ app.post('/api/subscriptions/check-alerts', async (req, res) => {
   res.json({ ok: true, message: 'Verificação de alertas executada.' });
 });
 
-// Fallback seguro (compatível com Express 4 e Express 5) para rotas não-API
-app.use((req, res, next) => {
+// Fallback para rotas que não começam com /api/
+app.use((req, res) => {
   if (req.path.startsWith('/api/')) {
     return res.status(404).json({ ok: false, error: 'Rota de API não encontrada.' });
   }
@@ -235,5 +243,5 @@ setInterval(() => {
 
 app.listen(PORT, () => {
   ensureStorageFile();
-  console.log(`Servidor rodando na porta ${PORT} | Pasta estática: ${PUBLIC_DIR}`);
+  console.log(`Servidor rodando na porta ${PORT} | Servindo estáticos de: ${PUBLIC_DIR}`);
 });

@@ -308,6 +308,14 @@ function saveSubscriptionMeta(meta) {
   return meta;
 }
 
+function isTrialCurrentlyActive(meta = getSubscriptionMeta()) {
+  if (!meta || meta.planStatus !== 'trial_7_days' || !meta.trialEndsAt) {
+    return false;
+  }
+  const endMs = new Date(meta.trialEndsAt).getTime();
+  return Number.isFinite(endMs) && endMs > Date.now();
+}
+
 function saveSubscriptionTrialInfo({ name, email, phone, whatsappConsent }) {
   const now = new Date();
   const trialEnd = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
@@ -380,7 +388,7 @@ async function submitLgpdCheckout({ name, email, phone, whatsappConsent, mode = 
   };
 
   try {
-    await fetch(`${API_BASE_URL}/api/subscriptions/checkout`, {
+    const response = await fetch(`${API_BASE_URL}/api/subscriptions/checkout`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -398,8 +406,16 @@ async function submitLgpdCheckout({ name, email, phone, whatsappConsent, mode = 
           'Envio de avisos formais sobre vencimento do período de teste ou assinatura contratada via e-mail e WhatsApp.'
       })
     });
-  } catch (_) {
-    // Salva localmente mesmo se a rota não responder
+    if (!response.ok && response.status !== 404) {
+      const errBody = await response.json().catch(() => ({}));
+      throw new Error(errBody.error || `Falha no checkout (HTTP ${response.status}).`);
+    }
+  } catch (err) {
+    if (err && /HTTP\s+404|Failed to fetch|NetworkError/i.test(String(err.message || err))) {
+      console.warn('Checkout sem rota ativa no servidor; salvando estado localmente.');
+    } else if (err && err.message && !err.message.includes('checkout')) {
+      throw err;
+    }
   }
 
   saveSubscriptionMeta(meta);
@@ -529,12 +545,9 @@ function ensureLgpdCheckoutModal() {
 
 function openLgpdCheckoutModal(mode = 'trial') {
   const existingMeta = getSubscriptionMeta();
-  if (existingMeta && existingMeta.planStatus === 'trial_7_days' && mode === 'trial') {
-    const endMs = new Date(existingMeta.trialEndsAt).getTime();
-    if (endMs > Date.now()) {
-      renderTrialStatusBanner();
-      return;
-    }
+  if (mode === 'trial' && isTrialCurrentlyActive(existingMeta)) {
+    renderTrialStatusBanner();
+    return;
   }
 
   pendingCheckoutMode = mode === 'upgrade' ? 'upgrade' : 'trial';
@@ -563,12 +576,9 @@ function openLgpdCheckoutModal(mode = 'trial') {
 
 function activateSevenDayTrial() {
   const existingMeta = getSubscriptionMeta();
-  if (existingMeta && existingMeta.planStatus === 'trial_7_days') {
-    const endMs = new Date(existingMeta.trialEndsAt).getTime();
-    if (endMs > Date.now()) {
-      renderTrialStatusBanner();
-      return existingMeta;
-    }
+  if (isTrialCurrentlyActive(existingMeta)) {
+    renderTrialStatusBanner();
+    return existingMeta;
   }
   openLgpdCheckoutModal('trial');
   return getSubscriptionMeta();

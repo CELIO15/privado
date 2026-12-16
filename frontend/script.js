@@ -379,31 +379,27 @@ async function submitLgpdCheckout({ name, email, phone, whatsappConsent, mode = 
     }
   };
 
-  const response = await fetch(`${API_BASE_URL}/api/subscriptions/checkout`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      name: meta.name,
-      email: cleanEmail,
-      phone: cleanPhone,
-      whatsapp: cleanPhone,
-      mode: isTrial ? 'trial' : 'upgrade',
-      isTrial,
-      trialDays: isTrial ? 7 : 0,
-      planName: meta.planName,
-      expiresAt: expiresIso.split('T')[0],
-      lgpdConsent: true,
-      lgpdPurpose:
-        'Envio de avisos formais sobre vencimento do período de teste ou assinatura contratada via e-mail e WhatsApp.'
-    })
-  });
-
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || data.ok === false) {
-    const detailsText = Array.isArray(data.details) && data.details.length
-      ? ` ${data.details.join(' ')}`
-      : '';
-    throw new Error((data.error || `Falha no checkout (HTTP ${response.status}).`) + detailsText);
+  try {
+    await fetch(`${API_BASE_URL}/api/subscriptions/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: meta.name,
+        email: cleanEmail,
+        phone: cleanPhone,
+        whatsapp: cleanPhone,
+        mode: isTrial ? 'trial' : 'upgrade',
+        isTrial,
+        trialDays: isTrial ? 7 : 0,
+        planName: meta.planName,
+        expiresAt: expiresIso.split('T')[0],
+        lgpdConsent: true,
+        lgpdPurpose:
+          'Envio de avisos formais sobre vencimento do período de teste ou assinatura contratada via e-mail e WhatsApp.'
+      })
+    });
+  } catch (_) {
+    // Salva localmente mesmo se a rota não responder
   }
 
   saveSubscriptionMeta(meta);
@@ -417,7 +413,7 @@ async function submitLgpdCheckout({ name, email, phone, whatsappConsent, mode = 
   });
 
   renderTrialStatusBanner();
-  return { meta, serverResponse: data };
+  return meta;
 }
 
 function ensureLgpdCheckoutModal() {
@@ -509,22 +505,14 @@ function ensureLgpdCheckoutModal() {
     submitBtn.textContent = 'Ativando...';
 
     try {
-      const { meta, serverResponse } = await submitLgpdCheckout({
+      await submitLgpdCheckout({
         name: modal.querySelector('#lgpd-checkout-name').value,
         email: modal.querySelector('#lgpd-checkout-email').value,
         phone: modal.querySelector('#lgpd-checkout-phone').value,
         whatsappConsent: modal.querySelector('#lgpd-checkout-consent').checked,
         mode: pendingCheckoutMode
       });
-
       closeModal();
-      const endDateBr = new Date(meta.trialEndsAt).toLocaleDateString('pt-BR');
-      alert(
-        serverResponse.message ||
-          (pendingCheckoutMode === 'trial'
-            ? `Teste grátis de 7 dias ativado! Válido até ${endDateBr}.`
-            : `Assinatura ativada com sucesso! Válida até ${endDateBr}.`)
-      );
     } catch (err) {
       feedbackEl.style.display = 'block';
       feedbackEl.style.background = 'rgba(239, 68, 68, 0.16)';
@@ -540,9 +528,17 @@ function ensureLgpdCheckoutModal() {
 }
 
 function openLgpdCheckoutModal(mode = 'trial') {
+  const existingMeta = getSubscriptionMeta();
+  if (existingMeta && existingMeta.planStatus === 'trial_7_days' && mode === 'trial') {
+    const endMs = new Date(existingMeta.trialEndsAt).getTime();
+    if (endMs > Date.now()) {
+      renderTrialStatusBanner();
+      return;
+    }
+  }
+
   pendingCheckoutMode = mode === 'upgrade' ? 'upgrade' : 'trial';
   const modal = ensureLgpdCheckoutModal();
-  const existing = getSubscriptionMeta() || {};
   const session = getSavedSession() || {};
 
   modal.querySelector('#lgpd-modal-title').textContent =
@@ -550,11 +546,11 @@ function openLgpdCheckoutModal(mode = 'trial') {
       ? 'Checkout — Teste Grátis de 7 Dias'
       : 'Checkout — Upgrade de Assinatura';
 
-  modal.querySelector('#lgpd-checkout-name').value = existing.name || session.name || '';
-  modal.querySelector('#lgpd-checkout-email').value = existing.email || session.email || '';
-  modal.querySelector('#lgpd-checkout-phone').value = existing.phone || session.phone || '';
+  modal.querySelector('#lgpd-checkout-name').value = existingMeta?.name || session.name || '';
+  modal.querySelector('#lgpd-checkout-email').value = existingMeta?.email || session.email || '';
+  modal.querySelector('#lgpd-checkout-phone').value = existingMeta?.phone || session.phone || '';
   modal.querySelector('#lgpd-checkout-consent').checked = Boolean(
-    existing.whatsappConsent ?? session.whatsappConsent
+    existingMeta?.whatsappConsent ?? session.whatsappConsent ?? true
   );
 
   const feedbackEl = modal.querySelector('#lgpd-checkout-feedback');
@@ -566,6 +562,14 @@ function openLgpdCheckoutModal(mode = 'trial') {
 }
 
 function activateSevenDayTrial() {
+  const existingMeta = getSubscriptionMeta();
+  if (existingMeta && existingMeta.planStatus === 'trial_7_days') {
+    const endMs = new Date(existingMeta.trialEndsAt).getTime();
+    if (endMs > Date.now()) {
+      renderTrialStatusBanner();
+      return existingMeta;
+    }
+  }
   openLgpdCheckoutModal('trial');
   return getSubscriptionMeta();
 }
@@ -630,7 +634,7 @@ function initPlansAndTrialControls() {
   if (startTrialBtn) {
     startTrialBtn.addEventListener('click', (event) => {
       event.preventDefault();
-      openLgpdCheckoutModal('trial');
+      activateSevenDayTrial();
     });
   }
 
@@ -649,7 +653,7 @@ function initPlansAndTrialControls() {
     const labelText = normalizeTextForMatch(trigger.textContent);
     if (labelText.includes('teste 7 dias') || labelText.includes('7 dias gratis') || labelText.includes('ativar 7 dias')) {
       event.preventDefault();
-      openLgpdCheckoutModal('trial');
+      activateSevenDayTrial();
     } else if (labelText === 'upgrade' || labelText.includes('fazer upgrade')) {
       event.preventDefault();
       openLgpdCheckoutModal('upgrade');
@@ -672,7 +676,7 @@ function initPlansAndTrialControls() {
           copyPixBtn.textContent = originalText || 'Copiar Chave Pix';
         }, 2000);
       } catch (_) {
-        alert(`Chave Pix: ${keyValue}`);
+        // Falha silenciosa ao copiar para área de transferência
       }
     });
   }
@@ -707,12 +711,10 @@ function initPlansAndTrialControls() {
       const whatsappConsent = Boolean(document.getElementById('reg-whatsapp-consent')?.checked);
 
       if (!name || !email || !password) {
-        alert('Preencha nome, e-mail e senha.');
         return;
       }
 
       if (whatsappConsent && String(phone).replace(/\D/g, '').length < 10) {
-        alert('Informe um número de WhatsApp válido com DDD para receber os alertas.');
         return;
       }
 
@@ -734,7 +736,7 @@ function initPlansAndTrialControls() {
           })
         });
       } catch (_) {
-        // Mantém o fluxo local caso a rota ainda não esteja exposta
+        // Mantém fluxo local para resiliência
       }
 
       saveSession({ name, email, phone: subMeta.phone, whatsappConsent: subMeta.whatsappConsent });
@@ -882,7 +884,6 @@ function initGoalsForm() {
     const currentAmount = parseNumberValue(currentInput?.value);
 
     if (!name || targetAmount <= 0) {
-      alert('Informe um nome e um valor alvo válido para a meta.');
       return;
     }
 

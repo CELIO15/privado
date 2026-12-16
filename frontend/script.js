@@ -18,6 +18,82 @@ let speechRecognitionInstance = null;
 let isRecordingVoice = false;
 let lastRecognizedVoiceText = '';
 let isScanningReceipt = false;
+let pendingCheckoutMode = 'trial';
+
+function parseNumberValue(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  const cleaned = String(value || '')
+    .replace(/[^\d,.-]/g, '')
+    .trim();
+  if (!cleaned) return 0;
+
+  if (cleaned.includes(',') && cleaned.includes('.')) {
+    const normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    const num = Number(normalized);
+    return Number.isFinite(num) ? num : 0;
+  }
+
+  if (cleaned.includes(',')) {
+    const num = Number(cleaned.replace(',', '.'));
+    return Number.isFinite(num) ? num : 0;
+  }
+
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : 0;
+}
+
+function showMainAppScreen() {
+  const authScreen =
+    document.getElementById('auth-screen') ||
+    document.getElementById('login-screen') ||
+    document.querySelector('[data-auth-screen="true"]');
+  const appScreen =
+    document.getElementById('app-screen') ||
+    document.getElementById('main-app') ||
+    document.getElementById('dashboard-screen') ||
+    document.querySelector('[data-main-app="true"]');
+
+  if (authScreen) authScreen.style.display = 'none';
+  if (appScreen) appScreen.style.display = '';
+}
+
+function renderTransactionsTable() {
+  const listForSummary = Array.isArray(transactions) ? transactions : [];
+  const tbody =
+    document.getElementById('transactions-tbody') ||
+    document.querySelector('#transactions-table tbody') ||
+    document.querySelector('table tbody');
+
+  if (tbody) {
+    tbody.innerHTML = '';
+    if (listForSummary.length === 0) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td colspan="5" style="text-align: center; color: var(--text-muted, #94a3b8); padding: 14px;">
+          Nenhum lançamento registrado ainda.
+        </td>
+      `;
+      tbody.appendChild(tr);
+    } else {
+      listForSummary.forEach((tx) => {
+        const tr = document.createElement('tr');
+        const icon = getCategoryIcon(tx.category || 'Outros');
+        const amountFormatted = formatCurrency(tx.amount, true);
+        tr.innerHTML = `
+          <td>${formatDateBr(tx.date)}</td>
+          <td>${tx.description || 'Lançamento'}</td>
+          <td>${icon} ${tx.category || 'Outros'}</td>
+          <td>${tx.type === 'income' ? 'Entrada' : tx.type === 'investment' ? 'Investimento' : 'Saída'}</td>
+          <td>${amountFormatted}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+  }
+
+  renderBalanceEvolutionChart(listForSummary);
+  updateMonthlyBudget(listForSummary);
+}
 
 function normalizeTextForMatch(text) {
   return String(text || '')
@@ -236,7 +312,7 @@ function saveSubscriptionTrialInfo({ name, email, phone, whatsappConsent }) {
       whatsappConsent !== undefined
         ? (whatsappConsent ? now.toISOString() : null)
         : (existing.whatsappConsentAt || null),
-    planStatus: 'trial_7_days',
+    planStatus: existing.planStatus || 'trial_7_days',
     trialStartedAt: existing.trialStartedAt || now.toISOString(),
     trialEndsAt: existing.trialEndsAt || trialEnd.toISOString(),
     alertScheduledDays: {
@@ -248,52 +324,238 @@ function saveSubscriptionTrialInfo({ name, email, phone, whatsappConsent }) {
   return saveSubscriptionMeta(meta);
 }
 
-function activateSevenDayTrial() {
+async function submitLgpdCheckout({ name, email, phone, whatsappConsent, mode = 'trial' }) {
+  const cleanName = String(name || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanPhone = String(phone || '').replace(/\D/g, '');
+  const hasConsent = Boolean(whatsappConsent);
+
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Informe um e-mail válido para concluir o checkout e atender à LGPD.');
+  }
+
+  if (cleanPhone.length < 10) {
+    throw new Error('Informe um telefone/WhatsApp válido com DDD para receber os alertas de vencimento.');
+  }
+
+  if (!hasConsent) {
+    throw new Error('É obrigatório marcar o consentimento LGPD para envio de avisos via WhatsApp e e-mail.');
+  }
+
+  const isTrial = mode !== 'upgrade';
   const now = new Date();
   const trialEnd = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-  const existing = getSubscriptionMeta() || {};
-  const session = getSavedSession() || {};
+  const monthEnd = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+  const expiresIso = (isTrial ? trialEnd : monthEnd).toISOString();
 
+  const existing = getSubscriptionMeta() || {};
   const meta = {
     ...existing,
-    name: existing.name || session.name || '',
-    email: existing.email || session.email || '',
-    phone: existing.phone || session.phone || '',
-    whatsappConsent:
-      existing.whatsappConsent !== undefined
-        ? Boolean(existing.whatsappConsent)
-        : Boolean(session.whatsappConsent),
-    whatsappConsentAt:
-      existing.whatsappConsentAt ||
-      (existing.whatsappConsent || session.whatsappConsent ? now.toISOString() : null),
-    planStatus: 'trial_7_days',
-    trialStartedAt: now.toISOString(),
-    trialEndsAt: trialEnd.toISOString(),
+    name: cleanName || existing.name || cleanEmail.split('@')[0],
+    email: cleanEmail,
+    phone: cleanPhone,
+    whatsappConsent: true,
+    whatsappConsentAt: now.toISOString(),
+    planStatus: isTrial ? 'trial_7_days' : 'active_subscription',
+    planName: isTrial ? 'Teste Gratuito (7 dias)' : 'Assinatura Mensal',
+    trialStartedAt: isTrial ? now.toISOString() : (existing.trialStartedAt || now.toISOString()),
+    trialEndsAt: expiresIso,
+    expiresAt: expiresIso,
     alertScheduledDays: {
       trialReminder: 6,
       renewalReminderBeforeDays: 3
     }
   };
 
-  saveSubscriptionMeta(meta);
-  renderTrialStatusBanner();
-
-  fetch(`${API_BASE_URL}/api/subscription/trial`, {
+  const response = await fetch(`${API_BASE_URL}/api/subscriptions/checkout`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      email: meta.email || null,
-      phone: meta.phone || null,
-      whatsappConsent: meta.whatsappConsent,
-      planStatus: meta.planStatus,
-      trialStartedAt: meta.trialStartedAt,
-      trialEndsAt: meta.trialEndsAt
+      name: meta.name,
+      email: cleanEmail,
+      phone: cleanPhone,
+      whatsapp: cleanPhone,
+      mode: isTrial ? 'trial' : 'upgrade',
+      isTrial,
+      trialDays: isTrial ? 7 : 0,
+      planName: meta.planName,
+      expiresAt: expiresIso.split('T')[0],
+      lgpdConsent: true,
+      lgpdPurpose:
+        'Envio de avisos formais sobre vencimento do período de teste ou assinatura contratada via e-mail e WhatsApp.'
     })
-  }).catch(() => {
-    // Mantém ativação local mesmo sem endpoint dedicado no backend
   });
 
-  return meta;
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.ok === false) {
+    const detailsText = Array.isArray(data.details) && data.details.length
+      ? ` ${data.details.join(' ')}`
+      : '';
+    throw new Error((data.error || `Falha no checkout (HTTP ${response.status}).`) + detailsText);
+  }
+
+  saveSubscriptionMeta(meta);
+  const currentSession = getSavedSession() || {};
+  saveSession({
+    ...currentSession,
+    name: meta.name,
+    email: cleanEmail,
+    phone: cleanPhone,
+    whatsappConsent: true
+  });
+
+  renderTrialStatusBanner();
+  return { meta, serverResponse: data };
+}
+
+function ensureLgpdCheckoutModal() {
+  let modal = document.getElementById('lgpd-checkout-modal');
+  if (modal) return modal;
+
+  modal = document.createElement('div');
+  modal.id = 'lgpd-checkout-modal';
+  modal.style.cssText = `
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    background: rgba(2, 6, 23, 0.78);
+    backdrop-filter: blur(4px);
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  `;
+
+  modal.innerHTML = `
+    <div style="width: 100%; max-width: 440px; background: #0f172a; color: #f8fafc; border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 14px; padding: 22px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px;">
+        <h3 id="lgpd-modal-title" style="margin: 0; font-size: 1.15rem; color: #f8fafc;">Checkout — Teste Grátis de 7 Dias</h3>
+        <button type="button" id="lgpd-modal-close" aria-label="Fechar" style="background: transparent; border: none; color: #94a3b8; font-size: 1.3rem; cursor: pointer; padding: 2px 6px;">✕</button>
+      </div>
+
+      <p style="margin: 0 0 14px 0; font-size: 0.85rem; color: #cbd5e1; line-height: 1.45;">
+        Preencha seus dados de contato e confirme o consentimento LGPD para ativar o plano e receber alertas de vencimento por WhatsApp e e-mail.
+      </p>
+
+      <form id="lgpd-checkout-form" style="display: flex; flex-direction: column; gap: 12px;">
+        <div>
+          <label for="lgpd-checkout-name" style="display: block; font-size: 0.82rem; color: #e2e8f0; margin-bottom: 4px;">Nome completo</label>
+          <input id="lgpd-checkout-name" type="text" required placeholder="Seu nome" style="width: 100%; box-sizing: border-box; padding: 9px 12px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; font-size: 0.92rem;" />
+        </div>
+
+        <div>
+          <label for="lgpd-checkout-email" style="display: block; font-size: 0.82rem; color: #e2e8f0; margin-bottom: 4px;">E-mail *</label>
+          <input id="lgpd-checkout-email" type="email" required placeholder="seu@email.com" style="width: 100%; box-sizing: border-box; padding: 9px 12px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; font-size: 0.92rem;" />
+        </div>
+
+        <div>
+          <label for="lgpd-checkout-phone" style="display: block; font-size: 0.82rem; color: #e2e8f0; margin-bottom: 4px;">Telefone / WhatsApp com DDD *</label>
+          <input id="lgpd-checkout-phone" type="tel" required placeholder="(11) 99999-9999" style="width: 100%; box-sizing: border-box; padding: 9px 12px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; font-size: 0.92rem;" />
+        </div>
+
+        <label style="display: flex; align-items: flex-start; gap: 8px; font-size: 0.8rem; color: #cbd5e1; line-height: 1.4; cursor: pointer;">
+          <input id="lgpd-checkout-consent" type="checkbox" required style="margin-top: 3px;" />
+          <span>
+            Autorizo expressamente (LGPD) o uso do meu e-mail e WhatsApp para envio de avisos de vencimento do período de teste ou assinatura.
+          </span>
+        </label>
+
+        <div id="lgpd-checkout-feedback" style="display: none; font-size: 0.82rem; padding: 8px 10px; border-radius: 8px;"></div>
+
+        <div style="display: flex; gap: 10px; justify-content: flex-end; margin-top: 4px;">
+          <button type="button" id="lgpd-modal-cancel" style="padding: 9px 14px; border-radius: 8px; border: 1px solid #475569; background: transparent; color: #e2e8f0; cursor: pointer; font-size: 0.88rem;">
+            Cancelar
+          </button>
+          <button type="submit" id="lgpd-modal-submit" style="padding: 9px 16px; border-radius: 8px; border: none; background: #2563eb; color: #ffffff; font-weight: 600; cursor: pointer; font-size: 0.88rem;">
+            Confirmar e Ativar
+          </button>
+        </div>
+      </form>
+    </div>
+  `;
+
+  document.body.appendChild(modal);
+
+  const closeModal = () => {
+    modal.style.display = 'none';
+  };
+
+  modal.querySelector('#lgpd-modal-close').addEventListener('click', closeModal);
+  modal.querySelector('#lgpd-modal-cancel').addEventListener('click', closeModal);
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) closeModal();
+  });
+
+  const form = modal.querySelector('#lgpd-checkout-form');
+  const feedbackEl = modal.querySelector('#lgpd-checkout-feedback');
+  const submitBtn = modal.querySelector('#lgpd-modal-submit');
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    feedbackEl.style.display = 'none';
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Ativando...';
+
+    try {
+      const { meta, serverResponse } = await submitLgpdCheckout({
+        name: modal.querySelector('#lgpd-checkout-name').value,
+        email: modal.querySelector('#lgpd-checkout-email').value,
+        phone: modal.querySelector('#lgpd-checkout-phone').value,
+        whatsappConsent: modal.querySelector('#lgpd-checkout-consent').checked,
+        mode: pendingCheckoutMode
+      });
+
+      closeModal();
+      const endDateBr = new Date(meta.trialEndsAt).toLocaleDateString('pt-BR');
+      alert(
+        serverResponse.message ||
+          (pendingCheckoutMode === 'trial'
+            ? `Teste grátis de 7 dias ativado! Válido até ${endDateBr}.`
+            : `Assinatura ativada com sucesso! Válida até ${endDateBr}.`)
+      );
+    } catch (err) {
+      feedbackEl.style.display = 'block';
+      feedbackEl.style.background = 'rgba(239, 68, 68, 0.16)';
+      feedbackEl.style.color = '#fca5a5';
+      feedbackEl.textContent = err.message || 'Não foi possível concluir o checkout.';
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Confirmar e Ativar';
+    }
+  });
+
+  return modal;
+}
+
+function openLgpdCheckoutModal(mode = 'trial') {
+  pendingCheckoutMode = mode === 'upgrade' ? 'upgrade' : 'trial';
+  const modal = ensureLgpdCheckoutModal();
+  const existing = getSubscriptionMeta() || {};
+  const session = getSavedSession() || {};
+
+  modal.querySelector('#lgpd-modal-title').textContent =
+    pendingCheckoutMode === 'trial'
+      ? 'Checkout — Teste Grátis de 7 Dias'
+      : 'Checkout — Upgrade de Assinatura';
+
+  modal.querySelector('#lgpd-checkout-name').value = existing.name || session.name || '';
+  modal.querySelector('#lgpd-checkout-email').value = existing.email || session.email || '';
+  modal.querySelector('#lgpd-checkout-phone').value = existing.phone || session.phone || '';
+  modal.querySelector('#lgpd-checkout-consent').checked = Boolean(
+    existing.whatsappConsent ?? session.whatsappConsent
+  );
+
+  const feedbackEl = modal.querySelector('#lgpd-checkout-feedback');
+  feedbackEl.style.display = 'none';
+  feedbackEl.textContent = '';
+
+  modal.style.display = 'flex';
+  modal.querySelector('#lgpd-checkout-email').focus();
+}
+
+function activateSevenDayTrial() {
+  openLgpdCheckoutModal('trial');
+  return getSubscriptionMeta();
 }
 
 function renderTrialStatusBanner() {
@@ -320,8 +582,8 @@ function renderTrialStatusBanner() {
     const remainingDays = Math.max(1, Math.ceil(diffMs / (24 * 60 * 60 * 1000)));
     const endDateBr = new Date(endMs).toLocaleDateString('pt-BR');
     const waInfo = meta.whatsappConsent
-      ? 'Alertas ativos no WhatsApp.'
-      : 'Ative o consentimento de WhatsApp no cadastro para receber alertas.';
+      ? 'Alertas ativos no WhatsApp e e-mail.'
+      : 'Ative o consentimento LGPD no checkout para receber alertas.';
     textEl.textContent = `Teste grátis de 7 dias ativo: restam ${remainingDays} dia(s) (até ${endDateBr}). ${waInfo}`;
     if (bannerEl) {
       bannerEl.style.background = 'rgba(16, 185, 129, 0.14)';
@@ -343,18 +605,44 @@ function renderTrialStatusBanner() {
 
 function initPlansAndTrialControls() {
   const startTrialBtn = document.getElementById('start-trial-7d-btn');
+  const upgradeBtn =
+    document.getElementById('upgrade-plan-btn') ||
+    document.getElementById('start-upgrade-btn') ||
+    document.querySelector('[data-open-checkout="upgrade"]');
   const copyPixBtn = document.getElementById('copy-pix-btn');
   const pixInput = document.getElementById('pix-key-input');
 
+  ensureLgpdCheckoutModal();
   renderTrialStatusBanner();
 
   if (startTrialBtn) {
-    startTrialBtn.addEventListener('click', () => {
-      const meta = activateSevenDayTrial();
-      const endDateBr = new Date(meta.trialEndsAt).toLocaleDateString('pt-BR');
-      alert(`Teste grátis de 7 dias ativado! Válido até ${endDateBr}.`);
+    startTrialBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      openLgpdCheckoutModal('trial');
     });
   }
+
+  if (upgradeBtn) {
+    upgradeBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      openLgpdCheckoutModal('upgrade');
+    });
+  }
+
+  document.addEventListener('click', (event) => {
+    const trigger = event.target.closest('button, a');
+    if (!trigger) return;
+    if (trigger.id === 'start-trial-7d-btn' || trigger.closest('#lgpd-checkout-modal')) return;
+
+    const labelText = normalizeTextForMatch(trigger.textContent);
+    if (labelText.includes('teste 7 dias') || labelText.includes('7 dias gratis') || labelText.includes('ativar 7 dias')) {
+      event.preventDefault();
+      openLgpdCheckoutModal('trial');
+    } else if (labelText === 'upgrade' || labelText.includes('fazer upgrade')) {
+      event.preventDefault();
+      openLgpdCheckoutModal('upgrade');
+    }
+  });
 
   if (copyPixBtn && pixInput) {
     copyPixBtn.addEventListener('click', async () => {
@@ -935,1295 +1223,25 @@ function updateMonthlyBudget(listForSummary) {
   const clampedPct = Math.min(Math.max(rawPct, 0), 100);
 
   barEl.style.width = `${clampedPct.toFixed(1)}%`;
-  barEl.style.background = 'linear-gradient(90deg, #ef4444, #991b1b)';
-  labelEl.textContent = `${rawPct.toFixed(0)}% da renda mensal`;
-
-  if (monthlyExpense === 0) {
-    alertCardEl.style.borderColor = 'var(--border)';
-    messageEl.style.color = 'var(--text-secondary)';
-    messageEl.textContent = 'Nenhuma despesa registrada no mês atual.';
-  } else if (rawPct > 30) {
-    alertCardEl.style.borderColor = 'rgba(239, 68, 68, 0.65)';
-    messageEl.style.color = '#fecaca';
-    messageEl.textContent = `⚠️ Atenção! Suas despesas do mês atingiram ${rawPct.toFixed(0)}% da sua renda mensal (acima de 30%).`;
-  } else {
-    alertCardEl.style.borderColor = 'rgba(239, 68, 68, 0.35)';
-    messageEl.style.color = '#fca5a5';
-    messageEl.textContent = `Consumo mensal controlado: ${rawPct.toFixed(0)}% da renda mensal utilizada.`;
-  }
+  barEl.style.background =
+    rawPct >= 90
+      ? 'linear-gradient(90deg, #ef4444, #991b1b)'
+      : rawPct >= 70
+        ? 'linear-gradient(90deg, #f59e0b, #b45309)'
+        : 'linear-gradient(90deg, #3b82f6, #1d4ed8)';
+  labelEl.textContent = `${rawPct.toFixed(1)}% da renda consumida`;
+  messageEl.style.color = rawPct >= 90 ? '#fca5a5' : 'var(--text-secondary)';
+  messageEl.textContent = `Despesas: ${formatCurrency(monthlyExpense, false)} de ${formatCurrency(baseMonthly, false)}.`;
 }
 
-function updateSummaryCards(list = transactions) {
-  let income = 0;
-  let expense = 0;
-  let investment = 0;
-
-  list.forEach((item) => {
-    const val = Number(item.amount) || 0;
-    if (item.type === 'income') income += val;
-    else if (item.type === 'expense') expense += val;
-    else if (item.type === 'investment') investment += val;
-  });
-
-  const balance = income - expense - investment;
-
-  const balanceEl = document.getElementById('balance-value');
-  const incomeEl = document.getElementById('income-value');
-  const expenseEl = document.getElementById('expense-value');
-  const investmentEl = document.getElementById('investment-value');
-
-  if (balanceEl) balanceEl.textContent = formatCurrency(balance, true);
-  if (incomeEl) incomeEl.textContent = formatCurrency(income, false);
-  if (expenseEl) expenseEl.textContent = formatCurrency(expense, false);
-  if (investmentEl) investmentEl.textContent = formatCurrency(investment, false);
-
-  updateToggleBalanceButton();
-  updateMonthlyBudget(list);
-  renderBalanceEvolutionChart(list);
-}
-
-async function createTransactionEntry({ description, amount, date, type, category, installments = 1 }) {
-  const totalInstallments = Math.max(1, Math.min(60, parseInt(installments, 10) || 1));
-  const baseDate = date || new Date().toISOString().split('T')[0];
-  const numericAmount = Number(amount) || 0;
-
-  if (totalInstallments === 1) {
-    const payload = {
-      description,
-      amount: numericAmount,
-      date: baseDate,
-      type,
-      category,
-      installments: 1
-    };
-
-    try {
-      const created = await postTransactionToApi(payload);
-      transactions.unshift({
-        id: created?.id ?? Date.now() + Math.random(),
-        description: created?.description ?? description,
-        amount: Number(created?.amount ?? numericAmount),
-        date: created?.date ?? baseDate,
-        type: created?.type ?? type,
-        category: created?.category ?? category
-      });
-    } catch (err) {
-      console.warn('Falha ao salvar na API, salvando localmente:', err.message);
-      transactions.unshift({
-        id: Date.now() + Math.random(),
-        description,
-        amount: numericAmount,
-        date: baseDate,
-        type,
-        category
-      });
-    }
-
-    saveTransactions();
-    return;
-  }
-
-  const planId = `plan_${Date.now()}`;
-  const baseInstallmentValue = Math.floor((numericAmount / totalInstallments) * 100) / 100;
-  const remainder = Number((numericAmount - baseInstallmentValue * totalInstallments).toFixed(2));
-
-  const generatedInstallments = [];
-
-  for (let i = 0; i < totalInstallments; i += 1) {
-    const installmentDate = addMonthsToIsoDate(baseDate, i);
-    const currentAmount =
-      i === 0
-        ? Number((baseInstallmentValue + remainder).toFixed(2))
-        : baseInstallmentValue;
-
-    const txId = `${planId}_${i + 1}`;
-    generatedInstallments.push({
-      id: txId,
-      number: i + 1,
-      amount: currentAmount,
-      date: installmentDate,
-      paid: false
-    });
-
-    const txObj = {
-      id: txId,
-      planId,
-      description: `${description} (${i + 1}/${totalInstallments})`,
-      amount: currentAmount,
-      date: installmentDate,
-      type,
-      category
-    };
-
-    transactions.unshift(txObj);
-
-    try {
-      const created = await postTransactionToApi({
-        description: txObj.description,
-        amount: txObj.amount,
-        date: txObj.date,
-        type: txObj.type,
-        category: txObj.category,
-        installments: totalInstallments
-      });
-      if (created?.id) txObj.id = created.id;
-    } catch (_) {
-      // mantém localmente se API falhar
-    }
-  }
-
-  installmentPlans.unshift({
-    id: planId,
-    description,
-    totalAmount: numericAmount,
-    totalInstallments,
-    monthlyAmount: Number((numericAmount / totalInstallments).toFixed(2)),
-    paidInstallments: 0,
-    startDate: baseDate,
-    category,
-    type,
-    installmentsList: generatedInstallments
-  });
-
-  saveTransactions();
-  saveInstallmentPlans();
-}
-
-async function payNextInstallment(planId) {
-  const plan = installmentPlans.find((p) => p.id === planId);
-  if (!plan) return;
-
-  const currentPaid = Number(plan.paidInstallments || 0);
-  if (currentPaid >= plan.totalInstallments) return;
-
-  const list = Array.isArray(plan.installmentsList) ? plan.installmentsList : [];
-  const nextItem = list.find((item) => !item.paid);
-  const paidAmount = nextItem ? Number(nextItem.amount) : Number(plan.monthlyAmount);
-
-  if (nextItem) {
-    nextItem.paid = true;
-    nextItem.paidAt = new Date().toISOString().split('T')[0];
-  }
-
-  plan.paidInstallments = currentPaid + 1;
-
-  const today = new Date().toISOString().split('T')[0];
-  const existingTx = transactions.find((t) => String(t.id) === String(nextItem?.id));
-  if (existingTx) {
-    existingTx.date = today;
-    existingTx.description = `${plan.description} (${plan.paidInstallments}/${plan.totalInstallments} - Pago)`;
-  } else {
-    const newPaidTx = {
-      id: `${plan.id}_paid_${plan.paidInstallments}_${Date.now()}`,
-      planId: plan.id,
-      description: `${plan.description} (${plan.paidInstallments}/${plan.totalInstallments} - Pago)`,
-      amount: paidAmount,
-      date: today,
-      type: plan.type || 'expense',
-      category: plan.category || 'Outros'
-    };
-    transactions.unshift(newPaidTx);
-    try {
-      await postTransactionToApi(newPaidTx);
-    } catch (_) {
-      // mantém localmente
-    }
-  }
-
-  saveInstallmentPlans();
-  saveTransactions();
-  renderTransactionsTable();
-}
-
-function deleteInstallmentPlan(planId) {
-  installmentPlans = installmentPlans.filter((p) => String(p.id) !== String(planId));
-  transactions = transactions.filter((t) => String(t.planId) !== String(planId));
-  saveInstallmentPlans();
-  saveTransactions();
-  renderTransactionsTable();
-}
-
-function getFilteredTransactions() {
-  const startDate = document.getElementById('filter-start-date')?.value || '';
-  const endDate = document.getElementById('filter-end-date')?.value || '';
-
-  return transactions.filter((item) => {
-    if (!item.date) return true;
-    if (startDate && item.date < startDate) return false;
-    if (endDate && item.date > endDate) return false;
-    return true;
-  });
-}
-
-function initDateFilters() {
-  const startInput = document.getElementById('filter-start-date');
-  const endInput = document.getElementById('filter-end-date');
-
-  [startInput, endInput].forEach((input) => {
-    if (!input) return;
-    syncDateHasValueAttr(input);
-    input.addEventListener('change', () => {
-      syncDateHasValueAttr(input);
-      renderTransactionsTable();
-    });
-    input.addEventListener('input', () => {
-      syncDateHasValueAttr(input);
-    });
-  });
-
-  const clearBtn =
-    document.getElementById('clear-filter-btn') ||
-    document.getElementById('reset-filters-btn');
-  if (clearBtn) {
-    clearBtn.addEventListener('click', () => {
-      if (startInput) {
-        startInput.value = '';
-        syncDateHasValueAttr(startInput);
-      }
-      if (endInput) {
-        endInput.value = '';
-        syncDateHasValueAttr(endInput);
-      }
-      renderTransactionsTable();
-    });
-  }
-}
-
-function syncDateHasValueAttr(dateInput) {
-  if (!dateInput) return;
-  if (dateInput.value) {
-    dateInput.setAttribute('data-has-value', 'true');
-  } else {
-    dateInput.removeAttribute('data-has-value');
-  }
-}
-
-function parseNumberValue(raw) {
-  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
-  if (!raw) return 0;
-  const cleaned = String(raw)
-    .replace(/[^\d,.-]/g, '')
-    .trim();
-  if (!cleaned) return 0;
-
-  if (cleaned.includes(',') && cleaned.includes('.')) {
-    const normalized = cleaned.replace(/\./g, '').replace(',', '.');
-    const n = parseFloat(normalized);
-    return Number.isFinite(n) ? n : 0;
-  }
-
-  if (cleaned.includes(',')) {
-    const normalized = cleaned.replace(',', '.');
-    const n = parseFloat(normalized);
-    return Number.isFinite(n) ? n : 0;
-  }
-
-  const n = parseFloat(cleaned);
-  return Number.isFinite(n) ? n : 0;
-}
-
-function normalizeExtractedDate(rawDate) {
-  const str = String(rawDate || '').trim();
-  if (!str) return new Date().toISOString().split('T')[0];
-
-  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
-    const year = parseInt(str.slice(0, 4), 10);
-    if (year >= 2000 && year <= 2099) return str;
-  }
-
-  const brMatch = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
-  if (brMatch) {
-    const day = brMatch[1].padStart(2, '0');
-    const month = brMatch[2].padStart(2, '0');
-    const year = parseInt(brMatch[3], 10);
-    if (year >= 2000 && year <= 2099) {
-      return `${year}-${month}-${day}`;
-    }
-  }
-
-  return new Date().toISOString().split('T')[0];
-}
-
-function findTransactionForm() {
-  const byId =
-    document.getElementById('transaction-form') ||
-    document.getElementById('new-transaction-form') ||
-    document.getElementById('lancamento-form');
-  if (byId) return byId;
-
-  const forms = Array.from(document.querySelectorAll('form'));
-  return (
-    forms.find((f) => {
-      const hasDesc = Boolean(
-        f.querySelector('#description, #tx-description, [name="description"]')
-      );
-      const hasAmount = Boolean(
-        f.querySelector('#amount, #value, #tx-amount, [name="amount"], [name="value"]')
-      );
-      return hasDesc || hasAmount;
-    }) ||
-    forms[0] ||
-    null
-  );
-}
-
-function readTransactionFormValues(form) {
-  const descEl =
-    document.getElementById('description') ||
-    document.getElementById('tx-description') ||
-    form?.querySelector('[name="description"], input[type="text"]');
-
-  const amountEl =
-    document.getElementById('amount') ||
-    document.getElementById('value') ||
-    document.getElementById('tx-amount') ||
-    form?.querySelector('[name="amount"], [name="value"], input[type="number"]');
-
-  const dateEl =
-    document.getElementById('date') ||
-    document.getElementById('tx-date') ||
-    form?.querySelector('[name="date"], input[type="date"]');
-
-  const typeEl =
-    document.getElementById('type') ||
-    document.getElementById('tx-type') ||
-    form?.querySelector('[name="type"], select[id*="type"], select[name*="type"]');
-
-  const categoryEl =
-    document.getElementById('category') ||
-    document.getElementById('tx-category') ||
-    form?.querySelector('[name="category"], select[id*="category"], select[name*="category"]');
-
-  const installmentsEl =
-    document.getElementById('installments') ||
-    document.getElementById('tx-installments') ||
-    form?.querySelector('[name="installments"], input[id*="installment"], input[name*="installment"]');
-
-  const description = (descEl?.value || '').trim();
-  const amount = parseNumberValue(amountEl?.value);
-  const date = (dateEl?.value || '').trim();
-
-  let rawType = (typeEl?.value || 'expense').toLowerCase().trim();
-  if (rawType.includes('entrada') || rawType === 'income' || rawType === 'receita') {
-    rawType = 'income';
-  } else if (rawType.includes('invest')) {
-    rawType = 'investment';
-  } else {
-    rawType = 'expense';
-  }
-
-  const category = (categoryEl?.value || 'Outros').trim() || 'Outros';
-  const installments = Math.max(1, parseInt(installmentsEl?.value || '1', 10) || 1);
-
-  return {
-    description,
-    amount,
-    date,
-    type: rawType,
-    category,
-    installments,
-    elements: { descEl, amountEl, dateEl, typeEl, categoryEl, installmentsEl }
-  };
-}
-
-function resetTransactionFormFields(form, elements) {
-  if (form && typeof form.reset === 'function') {
-    form.reset();
-  }
-
-  if (elements?.descEl) {
-    elements.descEl.value = '';
-    elements.descEl.dispatchEvent(new Event('input', { bubbles: true }));
-    elements.descEl.dispatchEvent(new Event('change', { bubbles: true }));
-  }
-  if (elements?.amountEl) {
-    elements.amountEl.value = '';
-    elements.amountEl.dispatchEvent(new Event('input', { bubbles: true }));
-    elements.amountEl.dispatchEvent(new Event('change', { bubbles: true }));
-  }
-  if (elements?.dateEl) {
-    elements.dateEl.value = new Date().toISOString().split('T')[0];
-    syncDateHasValueAttr(elements.dateEl);
-    elements.dateEl.dispatchEvent(new Event('change', { bubbles: true }));
-  }
-  if (elements?.typeEl && elements.typeEl.options?.length > 0) {
-    const expenseOpt = Array.from(elements.typeEl.options).find((opt) => {
-      const v = (opt.value || '').toLowerCase();
-      const t = (opt.textContent || '').toLowerCase();
-      return v.includes('expense') || t.includes('saida') || t.includes('saída') || t.includes('despesa');
-    });
-    elements.typeEl.value = expenseOpt ? expenseOpt.value : elements.typeEl.options[0].value;
-    elements.typeEl.dispatchEvent(new Event('change', { bubbles: true }));
-  }
-  if (elements?.categoryEl && elements.categoryEl.options?.length > 0) {
-    const outrosOpt = Array.from(elements.categoryEl.options).find((opt) =>
-      (opt.value || opt.textContent || '').toLowerCase().includes('outros')
-    );
-    elements.categoryEl.value = outrosOpt ? outrosOpt.value : elements.categoryEl.options[0].value;
-    elements.categoryEl.dispatchEvent(new Event('change', { bubbles: true }));
-  }
-  if (elements?.installmentsEl) {
-    elements.installmentsEl.value = '1';
-    elements.installmentsEl.dispatchEvent(new Event('change', { bubbles: true }));
-  }
-
-  const receiptInput = findReceiptFileInput();
-  if (receiptInput) {
-    receiptInput.value = '';
-  }
-}
-
-function initTransactionForm() {
-  const form = findTransactionForm();
-  const dateEl =
-    document.getElementById('date') ||
-    document.getElementById('tx-date') ||
-    form?.querySelector('input[type="date"]');
-
-  if (dateEl) {
-    if (!dateEl.value) {
-      dateEl.value = new Date().toISOString().split('T')[0];
-    }
-    syncDateHasValueAttr(dateEl);
-    dateEl.addEventListener('change', () => syncDateHasValueAttr(dateEl));
-    dateEl.addEventListener('input', () => syncDateHasValueAttr(dateEl));
-  }
-
-  if (!form) return;
-
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-
-    const { description, amount, date, type, category, installments, elements } =
-      readTransactionFormValues(form);
-
-    if (!description) {
-      alert('Preencha a descrição do lançamento.');
-      elements.descEl?.focus();
-      return;
-    }
-
-    if (!amount || amount <= 0) {
-      alert('Informe um valor maior que zero.');
-      elements.amountEl?.focus();
-      return;
-    }
-
-    const finalDate = date || new Date().toISOString().split('T')[0];
-
-    await createTransactionEntry({
-      description,
-      amount,
-      date: finalDate,
-      type,
-      category,
-      installments
-    });
-
-    renderTransactionsTable();
-    resetTransactionFormFields(form, elements);
-  });
-}
-
-function parseVoiceCommand(transcript) {
-  const raw = (transcript || '').trim();
-  const lower = normalizeTextForMatch(raw);
-
-  let type = 'expense';
-  if (
-    lower.includes('entrada') ||
-    lower.includes('recebi') ||
-    lower.includes('salario') ||
-    lower.includes('receita')
-  ) {
-    type = 'income';
-  } else if (lower.includes('investi') || lower.includes('investimento')) {
-    type = 'investment';
-  }
-
-  let amount = 0;
-  const currencyMatch = lower.match(/(?:r\$\s*)?(\d+(?:[.,]\d{1,2})?)/);
-  if (currencyMatch) {
-    amount = parseNumberValue(currencyMatch[1]);
-  }
-
-  let installments = 1;
-  const instMatch = lower.match(/(\d{1,2})\s*(?:x|vezes|parcelas?)/);
-  if (instMatch) {
-    installments = Math.max(1, Math.min(60, parseInt(instMatch[1], 10) || 1));
-  }
-
-  let description = raw
-    .replace(/r\$\s*\d+(?:[.,]\d{1,2})?/gi, '')
-    .replace(/\b\d+(?:[.,]\d{1,2})?\s*(?:reais|real)?\b/gi, '')
-    .replace(/\b\d+\s*(?:x|vezes|parcelas?)\b/gi, '')
-    .replace(/\b(?:gastei|paguei|comprei|recebi|entrada|saida|despesa|investimento|de|no|na|com)\b/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  const category = inferTransactionCategory({
-    description,
-    rawText: raw,
-    type
-  });
-
-  if (!description) {
-    description = category !== 'Outros' ? category : 'Lançamento por voz';
-  }
-
-  return {
-    description,
-    amount,
-    date: new Date().toISOString().split('T')[0],
-    type,
-    category,
-    installments
-  };
-}
-
-function setVoiceStatus(message, isListening = false) {
-  const statusEl =
-    document.getElementById('voice-status') ||
-    document.querySelector('.voice-status-inline');
-  if (statusEl) {
-    statusEl.textContent = message;
-  }
-
-  const waves = document.querySelectorAll('.voice-waves');
-  waves.forEach((w) => w.classList.toggle('active', isListening));
-}
-
-function updateVoiceTranscriptDisplay(text) {
-  lastRecognizedVoiceText = text;
-  const transcriptEl =
-    document.getElementById('voice-transcript') ||
-    document.getElementById('voice-result-text');
-  if (transcriptEl) {
-    transcriptEl.textContent = text;
-  }
-}
-
-function applyVoiceParsedToForm(parsed) {
-  const form = findTransactionForm();
-  const { elements } = readTransactionFormValues(form);
-
-  if (elements.descEl && parsed.description) {
-    elements.descEl.value = parsed.description;
-  }
-  if (elements.amountEl && parsed.amount > 0) {
-    elements.amountEl.value = String(parsed.amount);
-  }
-  if (elements.dateEl && parsed.date) {
-    elements.dateEl.value = parsed.date;
-    syncDateHasValueAttr(elements.dateEl);
-  }
-  if (elements.typeEl && parsed.type) {
-    const options = Array.from(elements.typeEl.options || []);
-    const matched = options.find((opt) => {
-      const v = (opt.value || '').toLowerCase();
-      const t = (opt.textContent || '').toLowerCase();
-      if (parsed.type === 'income') return v.includes('income') || t.includes('entrada') || t.includes('receita');
-      if (parsed.type === 'investment') return v.includes('invest') || t.includes('invest');
-      return v.includes('expense') || t.includes('saida') || t.includes('saída') || t.includes('despesa');
-    });
-    if (matched) elements.typeEl.value = matched.value;
-  }
-  if (elements.categoryEl && parsed.category) {
-    const options = Array.from(elements.categoryEl.options || []);
-    const matchedCat = options.find((opt) =>
-      (opt.value || opt.textContent || '').toLowerCase().includes(parsed.category.toLowerCase())
-    );
-    if (matchedCat) elements.categoryEl.value = matchedCat.value;
-  }
-  if (elements.installmentsEl && parsed.installments) {
-    elements.installmentsEl.value = String(parsed.installments);
-  }
-}
-
-function handleVoiceButtonClick() {
-  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-
-  if (!SpeechRecognition) {
-    setVoiceStatus('Reconhecimento de voz não suportado neste navegador.');
-    alert('Seu navegador não suporta reconhecimento de voz nativo. Use Google Chrome ou Edge.');
-    return;
-  }
-
-  if (isRecordingVoice && speechRecognitionInstance) {
-    speechRecognitionInstance.stop();
-    return;
-  }
-
-  const recognition = new SpeechRecognition();
-  recognition.lang = 'pt-BR';
-  recognition.interimResults = false;
-  recognition.maxAlternatives = 1;
-
-  recognition.onstart = () => {
-    isRecordingVoice = true;
-    setVoiceStatus('Ouvindo... fale o lançamento (ex: "Mercado 120 reais").', true);
-  };
-
-  recognition.onresult = async (event) => {
-    const transcript = event.results?.[0]?.[0]?.transcript || '';
-    updateVoiceTranscriptDisplay(transcript);
-    const parsed = parseVoiceCommand(transcript);
-    applyVoiceParsedToForm(parsed);
-
-    if (parsed.amount > 0) {
-      await createTransactionEntry(parsed);
-      renderTransactionsTable();
-      const form = findTransactionForm();
-      const { elements } = readTransactionFormValues(form);
-      resetTransactionFormFields(form, elements);
-      setVoiceStatus(`Lançamento salvo por voz: "${parsed.description}" (${formatCurrency(parsed.amount, false)}).`, false);
-    } else {
-      setVoiceStatus(`Reconhecido: "${transcript}". Complete o valor para salvar.`, false);
-    }
-  };
-
-  recognition.onerror = (event) => {
-    isRecordingVoice = false;
-    setVoiceStatus(`Erro no microfone: ${event.error || 'não foi possível capturar áudio'}.`, false);
-  };
-
-  recognition.onend = () => {
-    isRecordingVoice = false;
-    speechRecognitionInstance = null;
-    const statusEl =
-      document.getElementById('voice-status') ||
-      document.querySelector('.voice-status-inline');
-    if (statusEl && statusEl.textContent.startsWith('Ouvindo...')) {
-      setVoiceStatus('Microfone pronto.', false);
-    }
-  };
-
-  speechRecognitionInstance = recognition;
-  recognition.start();
-}
-
-function initVoiceControls() {
-  const voiceBtns = Array.from(
-    document.querySelectorAll(
-      '#voice-btn, #start-voice-btn, .voice-inline-trigger, [data-voice-trigger="true"]'
-    )
-  );
-
-  voiceBtns.forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      handleVoiceButtonClick();
-    });
-  });
-
-  const applyVoiceBtn = document.getElementById('apply-voice-btn');
-  if (applyVoiceBtn) {
-    applyVoiceBtn.addEventListener('click', async () => {
-      if (!lastRecognizedVoiceText) return;
-      const parsed = parseVoiceCommand(lastRecognizedVoiceText);
-      applyVoiceParsedToForm(parsed);
-      if (parsed.amount > 0) {
-        await createTransactionEntry(parsed);
-        renderTransactionsTable();
-        const form = findTransactionForm();
-        const { elements } = readTransactionFormValues(form);
-        resetTransactionFormFields(form, elements);
-      }
-    });
-  }
-
-  setVoiceStatus('Microfone pronto.', false);
-}
-
-function renderTransactionsTable() {
-  const tbody = document.getElementById('transactions-tbody');
-  const filtered = getFilteredTransactions();
-
-  updateSummaryCards(filtered);
-  renderInstallmentsSection();
-  renderGoalsSection();
-
-  if (!tbody) return;
-  tbody.innerHTML = '';
-
-  if (filtered.length === 0) {
-    tbody.innerHTML = `
-      <tr>
-        <td colspan="6" style="text-align: center; color: var(--text-muted);">
-          Nenhum lançamento encontrado.
-        </td>
-      </tr>
-    `;
-    return;
-  }
-
-  const typeLabels = {
-    income: 'Entrada',
-    expense: 'Saída',
-    investment: 'Investimento'
-  };
-
-  filtered.forEach((item) => {
-    const icon = getCategoryIcon(item.category);
-    const tr = document.createElement('tr');
-    tr.innerHTML = `
-      <td>${formatDateBr(item.date)}</td>
-      <td>${item.description}</td>
-      <td><span style="display: inline-flex; align-items: center; gap: 6px;">${icon}${item.category}</span></td>
-      <td>${typeLabels[item.type] || item.type}</td>
-      <td>${formatCurrency(item.amount, false)}</td>
-      <td class="no-print">
-        <button type="button" class="btn-secondary delete-tx-btn" data-id="${item.id}" style="padding: 5px 10px; font-size: 0.8rem;">
-          Excluir
-        </button>
-      </td>
-    `;
-    tbody.appendChild(tr);
-  });
-
-  tbody.querySelectorAll('.delete-tx-btn').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const id = btn.getAttribute('data-id');
-      transactions = transactions.filter((t) => String(t.id) !== String(id));
-      saveTransactions();
-      renderTransactionsTable();
-      try {
-        await deleteTransactionOnApi(id);
-      } catch (err) {
-        console.warn('Erro ao excluir na API:', err.message);
-      }
-    });
-  });
-}
-
-function getPlanRemainingInfo(plan) {
-  const totalInstallments = Number(plan.totalInstallments) || 1;
-  const paidCount = Math.min(totalInstallments, Math.max(0, Number(plan.paidInstallments) || 0));
-  const remainingInstallments = Math.max(0, totalInstallments - paidCount);
-
-  let remainingAmount = 0;
-  if (Array.isArray(plan.installmentsList) && plan.installmentsList.length > 0) {
-    remainingAmount = plan.installmentsList
-      .filter((item) => !item.paid)
-      .reduce((acc, item) => acc + (Number(item.amount) || 0), 0);
-  } else {
-    remainingAmount = remainingInstallments * (Number(plan.monthlyAmount) || 0);
-  }
-
-  return {
-    paidCount,
-    remainingInstallments,
-    remainingAmount: Number(remainingAmount.toFixed(2))
-  };
-}
-
-function renderInstallmentsSection() {
-  const container = document.getElementById('installments-list');
-  if (!container) return;
-
-  container.innerHTML = '';
-
-  if (installmentPlans.length === 0) {
-    container.innerHTML = `
-      <p style="color: var(--text-muted); font-size: 0.9rem;">
-        Nenhuma compra parcelada cadastrada ainda.
-      </p>
-    `;
-    return;
-  }
-
-  installmentPlans.forEach((plan) => {
-    const { remainingInstallments, remainingAmount } = getPlanRemainingInfo(plan);
-    const icon = getCategoryIcon(plan.category);
-    const isFinished = remainingInstallments === 0;
-
-    const card = document.createElement('div');
-    card.className = 'summary-card';
-    card.style.gap = '10px';
-    card.innerHTML = `
-      <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
-        <div>
-          <span style="display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 0.8rem;">
-            ${icon}${plan.category || 'Outros'}
-          </span>
-          <strong style="display: block; font-size: 1rem; margin-top: 2px;">${plan.description}</strong>
-        </div>
-        <div style="display: flex; align-items: center; gap: 6px;">
-          <span style="padding: 3px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; background: ${isFinished ? 'rgba(34, 197, 94, 0.16)' : 'rgba(59, 130, 246, 0.16)'}; color: ${isFinished ? '#86efac' : '#93c5fd'};">
-            ${plan.totalInstallments}x
-          </span>
-          <button
-            type="button"
-            class="delete-plan-btn"
-            data-plan-id="${plan.id}"
-            title="Excluir plano"
-            aria-label="Excluir plano"
-            style="padding: 3px 6px; font-size: 0.9rem; line-height: 1; border-radius: 6px; background: transparent; border: none; color: var(--text-muted); cursor: pointer;"
-          >
-            🗑️
-          </button>
-        </div>
-      </div>
-
-      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-top: 6px; border-top: 1px solid var(--border); font-size: 0.85rem;">
-        <div>
-          <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">VALOR TOTAL</span>
-          <strong>${formatCurrency(plan.totalAmount, false)}</strong>
-        </div>
-        <div>
-          <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">VALOR DA PARCELA</span>
-          <strong>${formatCurrency(plan.monthlyAmount, false)}</strong>
-        </div>
-        <div>
-          <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">PARCELAS RESTANTES</span>
-          <strong>${isFinished ? '0 restantes (Quitado)' : `${remainingInstallments} de ${plan.totalInstallments}`}</strong>
-        </div>
-        <div>
-          <span style="color: var(--text-muted); display: block; font-size: 0.75rem;">VALOR QUE RESTA</span>
-          <strong style="color: ${isFinished ? '#86efac' : '#fca5a5'};">${formatCurrency(remainingAmount, false)}</strong>
-        </div>
-      </div>
-
-      ${!isFinished ? `
-        <button type="button" class="btn-secondary pay-installment-btn" data-plan-id="${plan.id}" style="margin-top: 4px; padding: 7px 12px; font-size: 0.82rem;">
-          Registrar pagamento da próxima parcela
-        </button>
-      ` : ''}
-    `;
-
-    container.appendChild(card);
-  });
-
-  container.querySelectorAll('.pay-installment-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const planId = btn.getAttribute('data-plan-id');
-      payNextInstallment(planId);
-    });
-  });
-
-  container.querySelectorAll('.delete-plan-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const planId = btn.getAttribute('data-plan-id');
-      if (confirm('Deseja realmente excluir este plano de parcelamento?')) {
-        deleteInstallmentPlan(planId);
-      }
-    });
-  });
-}
-
-function findReceiptFileInput() {
-  return (
-    document.getElementById('receipt-file-input') ||
-    document.getElementById('receipt-input') ||
-    document.querySelector('input[type="file"][accept*="image"], input[type="file"]')
-  );
-}
-
-function cleanMerchantDescription(rawText, fallbackName) {
-  const cleaned = String(rawText || '')
-    .replace(/[^A-Za-zÀ-ÿ0-9\s\-]/g, ' ')
-    .replace(/\b(?:compra de ra[cç][aã]o|compra de mercado|farm[aá]cia|combust[ií]vel|refei[cç][aã]o)\b/gi, ' ')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-
-  if (cleaned.length >= 2) {
-    return cleaned;
-  }
-
-  return fallbackName
-    ? fallbackName.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim()
-    : 'Comprovante';
-}
-
-function extractReceiptFields(payload, file) {
-  const src = payload?.data || payload?.extracted || payload?.receipt || payload || {};
-  const fallbackName = file?.name
-    ? file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim()
-    : 'Comprovante';
-
-  const rawDescription =
-    src.merchant ||
-    src.estabelecimento ||
-    src.description ||
-    src.title ||
-    fallbackName ||
-    'Comprovante';
-
-  const description = cleanMerchantDescription(rawDescription, fallbackName);
-
-  const amount = parseNumberValue(
-    src.amount ?? src.value ?? src.total ?? src.valor ?? src.price
-  );
-
-  const date = normalizeExtractedDate(src.date || src.data || '');
-
-  let type = String(src.type || src.tipo || 'expense').toLowerCase().trim();
-  if (type.includes('entrada') || type === 'income' || type === 'receita') {
-    type = 'income';
-  } else if (type.includes('invest')) {
-    type = 'investment';
-  } else {
-    type = 'expense';
-  }
-
-  const ocrFullText = [
-    src.rawText,
-    src.text,
-    src.ocrText,
-    src.fullText,
-    src.items,
-    Array.isArray(src.itens) ? src.itens.join(' ') : src.itens,
-    rawDescription
-  ]
-    .filter(Boolean)
-    .join(' ');
-
-  const category = inferTransactionCategory({
-    description,
-    rawText: ocrFullText,
-    providedCategory: src.category || src.categoria || '',
-    type
-  });
-
-  return { description, amount, date, type, category };
-}
-
-function populateReceiptForm(extracted, form, elements) {
-  if (elements.descEl && extracted.description) {
-    elements.descEl.value = extracted.description;
-  }
-  if (elements.amountEl && extracted.amount > 0) {
-    elements.amountEl.value = String(extracted.amount);
-  }
-  if (elements.dateEl && extracted.date) {
-    elements.dateEl.value = extracted.date;
-    syncDateHasValueAttr(elements.dateEl);
-  }
-  if (elements.typeEl) {
-    elements.typeEl.value = extracted.type;
-  }
-  if (elements.categoryEl) {
-    const options = Array.from(elements.categoryEl.options || []);
-    const matched = options.find((opt) =>
-      (opt.value || opt.textContent || '').toLowerCase().includes(extracted.category.toLowerCase())
-    );
-    if (matched) elements.categoryEl.value = matched.value;
-  }
-  if (form) {
-    form.dispatchEvent(new Event('input', { bubbles: true }));
-    form.dispatchEvent(new Event('change', { bubbles: true }));
-  }
-}
-
-async function handleScanReceiptClick(event) {
-  if (event) {
-    event.preventDefault();
-    event.stopPropagation();
-  }
-
-  if (isScanningReceipt) {
-    return;
-  }
-
-  console.info('[scan-receipt] clique disparado em handleScanReceiptClick');
-
-  const input = findReceiptFileInput();
-  const file = input?.files?.[0];
-  if (!file) {
-    console.warn('[scan-receipt] nenhum arquivo selecionado no input de comprovante');
-    input?.click?.();
-    return;
-  }
-
-  isScanningReceipt = true;
-
-  console.info('[scan-receipt] arquivo selecionado:', {
-    name: file.name,
-    type: file.type,
-    size: file.size
-  });
-
-  const scanBtn =
-    document.getElementById('scan-receipt-btn') ||
-    event?.currentTarget ||
-    null;
-  const originalBtnText = scanBtn ? scanBtn.textContent : '';
-
-  if (scanBtn) {
-    scanBtn.disabled = true;
-    scanBtn.textContent = 'Escaneando...';
-  }
-
-  const fieldCandidates = ['receipt', 'file', 'image'];
-  let response = null;
-  let lastError = null;
-  const form = findTransactionForm();
-  const { elements } = readTransactionFormValues(form);
-
-  try {
-    for (const fieldName of fieldCandidates) {
-      const formData = new FormData();
-      formData.append(fieldName, file);
-
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/scan-receipt`, {
-          method: 'POST',
-          body: formData
-        });
-        response = res;
-        console.info(`[scan-receipt] tentativa com campo "${fieldName}" -> HTTP ${res.status}`);
-
-        if (res.ok || res.status !== 400) {
-          break;
-        }
-      } catch (err) {
-        lastError = err;
-      }
-    }
-
-    if (!response) {
-      throw lastError || new Error('Não foi possível conectar ao servidor para escanear.');
-    }
-
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      throw new Error(`HTTP ${response.status} - ${errText}`);
-    }
-
-    const data = await response.json().catch(() => ({}));
-    console.info('[scan-receipt] payload retornado:', data);
-
-    const extracted = extractReceiptFields(data, file);
-
-    const alreadyHasTransaction =
-      Array.isArray(data?.transactions) ||
-      Boolean(data?.transaction) ||
-      Boolean(data?.created) ||
-      data?.saved === true ||
-      data?.autoSaved === true;
-
-    if (!alreadyHasTransaction) {
-      populateReceiptForm(extracted, form, elements);
-
-      if (extracted.amount > 0) {
-        await createTransactionEntry({
-          description: extracted.description,
-          amount: extracted.amount,
-          date: extracted.date,
-          type: extracted.type,
-          category: extracted.category,
-          installments: 1
-        });
-      }
-    }
-
-    await fetchTransactionsFromApi();
-    renderTransactionsTable();
-    resetTransactionFormFields(form, elements);
-  } catch (error) {
-    console.error('[scan-receipt] erro no envio/processamento:', error);
-  } finally {
-    isScanningReceipt = false;
-    if (scanBtn) {
-      scanBtn.disabled = false;
-      scanBtn.textContent = originalBtnText || 'Escanear Comprovante';
-    }
-  }
-}
-
-function initReceiptScanner() {
-  const scanBtn =
-    document.getElementById('scan-receipt-btn') ||
-    document.querySelector('.scan-receipt-btn');
-
-  if (scanBtn) {
-    scanBtn.addEventListener('click', handleScanReceiptClick);
-  } else {
-    console.warn('[scan-receipt] botão de escanear comprovante não encontrado no DOM');
-  }
-}
-
-function normalizeSectionKey(raw) {
-  const clean = (raw || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim();
-
-  if (clean.includes('dashboard') || clean === 'inicio' || clean === 'resumo') return 'dashboard';
-  if (clean.includes('lancamento') || clean.includes('transac')) return 'transactions';
-  if (clean.includes('parcel')) return 'installments';
-  if (clean.includes('meta')) return 'goals';
-  if (clean.includes('plano')) return 'plans';
-  return clean;
-}
-
-function getAllSections() {
-  return Array.from(
-    document.querySelectorAll('.app-section, [data-section], section[id$="-section"]')
-  );
-}
-
-function resolveSectionElement(key) {
-  const candidates = [`${key}-section`, `section-${key}`, key];
-
-  for (const id of candidates) {
-    const el = document.getElementById(id);
-    if (el) return el;
-  }
-
-  const byAttr = document.querySelector(`[data-section="${key}"]`);
-  if (byAttr) return byAttr;
-
-  const sections = getAllSections();
-  return (
-    sections.find((sec) => {
-      const secId = (sec.id || '').toLowerCase();
-      const secData = (sec.getAttribute('data-section') || '').toLowerCase();
-      return secId.includes(key) || secData.includes(key);
-    }) || null
-  );
-}
-
-function ensureSidebarVisible() {
-  const sidebar = document.querySelector('.sidebar');
-  if (!sidebar) return;
-  sidebar.style.removeProperty('display');
-  sidebar.style.visibility = 'visible';
-  sidebar.style.opacity = '1';
-  if (getComputedStyle(sidebar).display === 'none') {
-    sidebar.style.display = 'flex';
-  }
-}
-
-function switchSection(targetKey) {
-  const key = normalizeSectionKey(targetKey);
-  if (!key) return;
-
-  ensureSidebarVisible();
-
-  const navItems = Array.from(
-    document.querySelectorAll('.nav-item, .sidebar-nav button, .sidebar-nav a, .sidebar button, .sidebar a')
-  );
-  navItems.forEach((item) => {
-    const itemKey = normalizeSectionKey(itemAttrOrText(item));
-    item.classList.toggle('active', itemKey === key);
-  });
-
-  const sections = getAllSections();
-  const targetSection = resolveSectionElement(key);
-
-  if (sections.length > 0) {
-    sections.forEach((sec) => {
-      const isMatch = targetSection
-        ? sec === targetSection
-        : normalizeSectionKey(sec.id || sec.getAttribute('data-section') || '') === key;
-
-      if (isMatch) {
-        sec.style.display = 'flex';
-        sec.classList.add('active');
-        sec.removeAttribute('hidden');
-      } else {
-        sec.style.display = 'none';
-        sec.classList.remove('active');
-      }
-    });
-  }
-
-  const titleMap = {
-    dashboard: 'Dashboard',
-    transactions: 'Lançamentos',
-    installments: 'Parcelados',
-    goals: 'Metas',
-    plans: 'Planos'
-  };
-
-  const topbarTitle = document.querySelector('.topbar h1');
-  if (topbarTitle && titleMap[key]) {
-    topbarTitle.textContent = titleMap[key];
-  }
-
-  if (key === 'dashboard' || key === 'transactions') {
-    renderTransactionsTable();
-  }
-  if (key === 'installments') {
-    renderInstallmentsSection();
-  }
-  if (key === 'goals') {
-    renderGoalsSection();
-  }
-  if (key === 'plans') {
-    renderTrialStatusBanner();
-  }
-}
-
-function itemAttrOrText(item) {
-  return (
-    item.getAttribute('data-section') ||
-    item.getAttribute('data-target') ||
-    item.getAttribute('href')?.replace('#', '') ||
-    (item.textContent || '').trim()
-  );
-}
-
-function initNavigation() {
-  ensureSidebarVisible();
-
-  const navContainer = document.querySelector('.sidebar') || document.body;
-  navContainer.addEventListener('click', (event) => {
-    const target = event.target.closest('button, a');
-    if (!target) return;
-
-    const isSidebarOrNav = target.closest('.sidebar, nav, .menu');
-    if (!isSidebarOrNav) return;
-
-    const key = itemAttrOrText(target);
-    if (key) {
-      event.preventDefault();
-      switchSection(key);
-    }
-  });
-
-  const activeItem =
-    document.querySelector('.sidebar .nav-item.active, .sidebar-nav .active, .nav-item.active') ||
-    document.querySelector('button[data-section], a[data-section], .sidebar .nav-item');
-  const initialKey = activeItem ? itemAttrOrText(activeItem) : 'dashboard';
-
-  switchSection(initialKey);
-}
-
-function showMainAppScreen() {
-  const appScreen = document.getElementById('app-screen');
-  if (!appScreen) return;
-  appScreen.style.removeProperty('display');
-  if (getComputedStyle(appScreen).display === 'none') {
-    appScreen.style.display = window.innerWidth <= 900 ? 'flex' : 'grid';
-  }
-  ensureSidebarVisible();
-}
-
-function initPage() {
+document.addEventListener('DOMContentLoaded', async () => {
   loadGoals();
   loadInstallmentPlans();
-  transactions = loadLocalTransactions();
-
-  showMainAppScreen();
+  initBalanceToggle();
   initAuthForms();
   initPlansAndTrialControls();
-  initNavigation();
-  initTransactionForm();
-  initDateFilters();
-  initBalanceToggle();
-  initVoiceControls();
   initGoalsForm();
-  initReceiptScanner();
-
+  renderGoalsSection();
+  await fetchTransactionsFromApi();
   renderTransactionsTable();
-  fetchTransactionsFromApi().then(() => renderTransactionsTable());
-}
-
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initPage);
-} else {
-  initPage();
-}
+});

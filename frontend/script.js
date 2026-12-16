@@ -38,6 +38,24 @@
     return new Date().toISOString().slice(0, 10);
   }
 
+  function addMonthsISO(isoDate, monthsToAdd) {
+    const base = String(isoDate || todayISO()).slice(0, 10);
+    const parts = base.split('-').map(Number);
+    if (parts.length !== 3 || parts.some(Number.isNaN)) {
+      return todayISO();
+    }
+    const [year, month, day] = parts;
+    const targetMonthIndex = (month - 1) + Number(monthsToAdd || 0);
+    const targetYear = year + Math.floor(targetMonthIndex / 12);
+    const normalizedMonth = ((targetMonthIndex % 12) + 12) % 12;
+    const lastDayOfMonth = new Date(targetYear, normalizedMonth + 1, 0).getDate();
+    const clampedDay = Math.min(day, lastDayOfMonth);
+
+    const mm = String(normalizedMonth + 1).padStart(2, '0');
+    const dd = String(clampedDay).padStart(2, '0');
+    return `${targetYear}-${mm}-${dd}`;
+  }
+
   function loadState() {
     try {
       const rawSession = localStorage.getItem(STORAGE_KEYS.session);
@@ -214,7 +232,7 @@
     const areaPath =
       coords.length > 1
         ? `M ${coords[0].x.toFixed(1)} ${zeroY.toFixed(1)} L ${coords
-            .map((c) => `${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
+            .map((c) => `${c.x.toFixed(1)}${c.y.toFixed(1)}`)
             .join(' L ')} L ${coords[coords.length - 1].x.toFixed(1)} ${zeroY.toFixed(1)} Z`
         : '';
 
@@ -269,6 +287,12 @@
     });
   }
 
+  function deleteTransactionById(id) {
+    state.transactions = state.transactions.filter((item) => item.id !== id);
+    saveState();
+    renderAll();
+  }
+
   function renderTransactions() {
     const tbody = document.getElementById('transactions-tbody');
     if (!tbody) return;
@@ -289,9 +313,11 @@
     tbody.innerHTML = list
       .map((tx) => {
         const parcelaInfo =
-          tx.totalInstallments && tx.totalInstallments > 1
-            ? ` (${tx.paidInstallments || 0}/${tx.totalInstallments}x)`
-            : '';
+          tx.installmentNumber && tx.totalInstallments && tx.totalInstallments > 1
+            ? ` (${tx.installmentNumber}/${tx.totalInstallments}x)`
+            : tx.totalInstallments && tx.totalInstallments > 1
+              ? ` (${tx.totalInstallments}x)`
+              : '';
         return `
           <tr>
             <td>${formatDateBR(tx.date)}</td>
@@ -300,7 +326,7 @@
             <td>${typeLabels[tx.type] || 'Saída'}</td>
             <td>${formatBRL(tx.amount)}</td>
             <td class="no-print">
-              <button type="button" class="btn-secondary delete-tx-btn" data-id="${tx.id}" style="padding: 4px 10px; font-size: 0.78rem;">Excluir</button>
+              <button type="button" class="btn-secondary delete-tx-btn" data-id="${tx.id}" title="Excluir lançamento" style="padding: 4px 10px; font-size: 0.78rem;">🗑️ Excluir</button>
             </td>
           </tr>
         `;
@@ -309,10 +335,7 @@
 
     tbody.querySelectorAll('.delete-tx-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const id = btn.dataset.id;
-        state.transactions = state.transactions.filter((item) => item.id !== id);
-        saveState();
-        renderAll();
+        deleteTransactionById(btn.dataset.id);
       });
     });
   }
@@ -321,7 +344,14 @@
     const listEl = document.getElementById('installments-list');
     if (!listEl) return;
 
-    const items = state.transactions.filter((tx) => Number(tx.totalInstallments) > 1);
+    const items = state.transactions
+      .filter((tx) => Number(tx.totalInstallments) > 1)
+      .sort((a, b) => {
+        const dateCmp = String(a.date).localeCompare(String(b.date));
+        if (dateCmp !== 0) return dateCmp;
+        return (Number(a.installmentNumber) || 1) - (Number(b.installmentNumber) || 1);
+      });
+
     if (!items.length) {
       listEl.innerHTML =
         '<p style="color: var(--text-secondary); font-size: 0.9rem;">Nenhuma compra parcelada cadastrada. Informe 2 ou mais parcelas ao criar um lançamento.</p>';
@@ -331,28 +361,50 @@
     listEl.innerHTML = items
       .map((tx) => {
         const total = Number(tx.totalInstallments) || 1;
-        const paid = Math.min(total, Number(tx.paidInstallments) || 0);
-        const remainingInstallments = Math.max(0, total - paid);
-        const installmentValue = (Number(tx.amount) || 0) / total;
-        const remainingAmount = installmentValue * remainingInstallments;
+        const num = Number(tx.installmentNumber) || 1;
+        const isPaid = Boolean(tx.isPaid) || (Number(tx.paidInstallments) || 0) >= num;
+        const installmentAmount = Number(tx.amount) || 0;
+        const dueAmount = isPaid ? 0 : installmentAmount;
 
         return `
-          <div class="card" style="margin: 0;">
-            <h3 style="margin-bottom: 6px; font-size: 1rem;">${escapeHtml(tx.description)}</h3>
-            <p style="color: var(--text-secondary); font-size: 0.85rem; margin-bottom: 10px;">
-              Total: <strong>${formatBRL(tx.amount)}</strong> (${total}x de ${formatBRL(installmentValue)})
-            </p>
-            <p style="font-size: 0.88rem; margin-bottom: 12px;">
-              Restam: <strong>${remainingInstallments} parcela(s)</strong> — <strong>${formatBRL(remainingAmount)}</strong>
-            </p>
-            <button
-              type="button"
-              class="btn-primary pay-installment-btn"
-              data-id="${tx.id}"
-              ${remainingInstallments === 0 ? 'disabled' : ''}
-            >
-              ${remainingInstallments === 0 ? 'Quitado' : 'Pagar 1 Parcela'}
-            </button>
+          <div class="card installment-row-card" style="margin: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px;">
+            <div style="min-width: 180px; flex: 1 1 220px;">
+              <div style="font-weight: 600; font-size: 0.96rem; margin-bottom: 4px;">
+                ${escapeHtml(tx.description)} <span style="color: var(--text-secondary); font-weight: 500;">(${num}/${total}x)</span>
+              </div>
+              <div style="font-size: 0.84rem; color: var(--text-secondary);">
+                Data de pagamento: <strong>${formatDateBR(tx.date)}</strong> · Categoria: ${escapeHtml(tx.category || 'Outros')}
+              </div>
+            </div>
+
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px;">
+              <div style="font-size: 0.86rem;">
+                <div>Valor: <strong>${formatBRL(installmentAmount)}</strong></div>
+                <div>Valor a pagar: <strong style="color: ${isPaid ? '#10b981' : 'inherit'};">${formatBRL(dueAmount)}</strong></div>
+              </div>
+
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <button
+                  type="button"
+                  class="${isPaid ? 'btn-secondary' : 'btn-primary'} pay-installment-btn"
+                  data-id="${tx.id}"
+                  ${isPaid ? 'disabled' : ''}
+                  style="padding: 6px 12px; font-size: 0.82rem;"
+                >
+                  ${isPaid ? 'Pago' : 'Pagar parcela'}
+                </button>
+                <button
+                  type="button"
+                  class="btn-secondary delete-installment-btn"
+                  data-id="${tx.id}"
+                  title="Excluir parcela"
+                  aria-label="Excluir parcela"
+                  style="padding: 6px 10px; font-size: 0.85rem; line-height: 1;"
+                >
+                  🗑️
+                </button>
+              </div>
+            </div>
           </div>
         `;
       })
@@ -360,22 +412,23 @@
 
     listEl.querySelectorAll('.pay-installment-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const id = btn.dataset.id;
-        const target = state.transactions.find((t) => t.id === id);
+        const target = state.transactions.find((t) => t.id === btn.dataset.id);
         if (!target) return;
-        const total = Number(target.totalInstallments) || 1;
-        const paid = Number(target.paidInstallments) || 0;
-        if (paid < total) {
-          target.paidInstallments = paid + 1;
-          saveState();
-          renderInstallments();
-          renderTransactions();
-        }
+        target.isPaid = true;
+        target.paidInstallments = Number(target.totalInstallments) || 1;
+        saveState();
+        renderInstallments();
+        renderTransactions();
+        renderDashboard();
       });
     });
-  }
 
-  function renderGoals() {
+    listEl.querySelectorAll('.delete-installment-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        deleteTransactionById(btn.dataset.id);
+      });
+    });
+  }function renderGoals() {
     const grid = document.getElementById('goals-list');
     if (!grid) return;
 
@@ -454,16 +507,54 @@
   }
 
   function addTransaction(txData) {
-    state.transactions.unshift({
-      id: String(Date.now()),
-      description: txData.description,
-      amount: txData.amount,
-      date: txData.date || todayISO(),
-      type: txData.type || 'expense',
-      category: txData.category || 'Outros',
-      totalInstallments: txData.totalInstallments || 1,
-      paidInstallments: 0
-    });
+    const totalInstallments = Math.max(1, parseInt(txData.totalInstallments, 10) || 1);
+    const baseDate = txData.date || todayISO();
+    const baseAmount = Number(txData.amount) || 0;
+    const baseId = String(Date.now());
+
+    if (totalInstallments > 1) {
+      const groupId = `grp_${baseId}`;
+      const rawPerInstallment = baseAmount / totalInstallments;
+      const perInstallment = Math.round(rawPerInstallment * 100) / 100;
+      const remainder = Math.round((baseAmount - perInstallment * totalInstallments) * 100) / 100;
+
+      const createdInstallments = [];
+      for (let i = 0; i < totalInstallments; i += 1) {
+        const installmentAmount = i === totalInstallments - 1
+          ? Math.round((perInstallment + remainder) * 100) / 100
+          : perInstallment;
+
+        createdInstallments.push({
+          id: `${baseId}_${i + 1}`,
+          installmentGroupId: groupId,
+          description: txData.description,
+          amount: installmentAmount,
+          date: addMonthsISO(baseDate, i),
+          type: txData.type || 'expense',
+          category: txData.category || 'Outros',
+          totalInstallments,
+          installmentNumber: i + 1,
+          paidInstallments: 0,
+          isPaid: false
+        });
+      }
+
+      state.transactions.unshift(...createdInstallments.reverse());
+    } else {
+      state.transactions.unshift({
+        id: baseId,
+        description: txData.description,
+        amount: baseAmount,
+        date: baseDate,
+        type: txData.type || 'expense',
+        category: txData.category || 'Outros',
+        totalInstallments: 1,
+        installmentNumber: 1,
+        paidInstallments: 0,
+        isPaid: false
+      });
+    }
+
     saveState();
     renderAll();
   }

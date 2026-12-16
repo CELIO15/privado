@@ -6,23 +6,9 @@ const path = require('path');
 const app = express();
 const PORT = process.env.PORT || 10000;
 
-const CANDIDATE_DIRS = [
-  path.join(__dirname, 'frontend'),
-  path.join(__dirname, 'public'),
-  __dirname
-];
-
-function resolveStaticDir() {
-  for (const dir of CANDIDATE_DIRS) {
-    if (fs.existsSync(path.join(dir, 'index.html'))) {
-      return dir;
-    }
-  }
-  return path.join(__dirname, 'frontend');
-}
-
-const PUBLIC_DIR = resolveStaticDir();
-const DATA_DIR = path.join(__dirname, 'data');
+const PROJECT_ROOT = process.cwd();
+const PUBLIC_DIR = path.join(PROJECT_ROOT, 'frontend');
+const DATA_DIR = path.join(PROJECT_ROOT, 'data');
 const SUBSCRIPTIONS_FILE = path.join(DATA_DIR, 'subscriptions.json');
 
 app.use(cors());
@@ -65,6 +51,8 @@ app.get('/api/health', (req, res) => {
     ok: true,
     service: 'subscriptions-backend',
     port: PORT,
+    cwd: PROJECT_ROOT,
+    dirname: __dirname,
     publicDir: PUBLIC_DIR,
     indexExists: fs.existsSync(indexPath)
   });
@@ -216,7 +204,6 @@ app.post('/api/subscriptions/check-alerts', async (req, res) => {
   res.json({ ok: true, message: 'Verificação de alertas executada.' });
 });
 
-// Fallback para rotas que não começam com /api/
 app.use((req, res) => {
   if (req.path.startsWith('/api/')) {
     return res.status(404).json({ ok: false, error: 'Rota de API não encontrada.' });
@@ -227,11 +214,23 @@ app.use((req, res) => {
     return res.sendFile(indexPath);
   }
 
+  let availableFiles = [];
+  let rootEntries = [];
+  try {
+    if (fs.existsSync(PUBLIC_DIR)) {
+      availableFiles = fs.readdirSync(PUBLIC_DIR);
+    }
+    rootEntries = fs.readdirSync(PROJECT_ROOT);
+  } catch (err) {
+    availableFiles = [`Erro ao ler pasta: ${err.message}`];
+  }
+
   return res.status(404).json({
     ok: false,
     error: 'index.html não encontrado',
-    publicDir: PUBLIC_DIR,
-    checkedDirs: CANDIDATE_DIRS
+    triedPath: indexPath,
+    contentsOfPublicDir: availableFiles,
+    contentsOfProjectRoot: rootEntries
   });
 });
 

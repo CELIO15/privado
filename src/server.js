@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 10000;
 
 const CANDIDATE_DIRS = [
   path.join(__dirname, 'frontend'),
@@ -57,7 +57,8 @@ app.get('/api/health', (req, res) => {
   res.json({
     ok: true,
     service: 'subscriptions-backend',
-    publicDir: PUBLIC_DIR
+    publicDir: PUBLIC_DIR,
+    indexExists: fs.existsSync(path.join(PUBLIC_DIR, 'index.html'))
   });
 });
 
@@ -142,8 +143,6 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
 });
 
 async function sendAlertNotification({ channel, record, alertType }) {
-  // Integre aqui o seu provedor de WhatsApp (ex.: Evolution API / Twilio / Meta Cloud API)
-  // e seu provedor de e-mail (ex.: Resend / Nodemailer / SendGrid).
   console.log(
     `[ALERTA ${alertType.toUpperCase()}] Canal: ${channel} | Cliente: ${record.name} | WhatsApp: ${record.phone} | E-mail: ${record.email} | Vence em: ${record.expiresAt}`
   );
@@ -163,7 +162,6 @@ async function checkExpiringSubscriptions() {
 
     const msRemaining = expMs - nowMs;
 
-    // Aviso de fim do teste de 7 dias (faltando até 24h para encerrar)
     if (
       record.isTrial &&
       !record.alerts?.trialWarningSent &&
@@ -179,7 +177,6 @@ async function checkExpiringSubscriptions() {
       changed = true;
     }
 
-    // Aviso de renovação da assinatura (faltando até 3 dias para vencer)
     if (
       !record.isTrial &&
       !record.alerts?.renewalWarningSent &&
@@ -211,21 +208,25 @@ app.post('/api/subscriptions/check-alerts', async (req, res) => {
   res.json({ ok: true, message: 'Verificação de alertas executada.' });
 });
 
-// Fallback para servir o index.html em rotas que não são da API
+// Fallback seguro (compatível com Express 4 e Express 5) para rotas não-API
 app.use((req, res, next) => {
   if (req.path.startsWith('/api/')) {
-    return next();
+    return res.status(404).json({ ok: false, error: 'Rota de API não encontrada.' });
   }
+
   const indexPath = path.join(PUBLIC_DIR, 'index.html');
   if (fs.existsSync(indexPath)) {
     return res.sendFile(indexPath);
   }
-  return res
-    .status(404)
-    .send('Arquivo index.html não encontrado nas pastas frontend, public ou raiz.');
+
+  return res.status(404).json({
+    ok: false,
+    error: 'index.html não encontrado',
+    publicDir: PUBLIC_DIR,
+    checkedDirs: CANDIDATE_DIRS
+  });
 });
 
-// Verifica vencimentos a cada 1 hora enquanto o servidor estiver ativo
 setInterval(() => {
   checkExpiringSubscriptions().catch((err) => {
     console.error('Erro na rotina automática de alertas:', err);
@@ -234,5 +235,5 @@ setInterval(() => {
 
 app.listen(PORT, () => {
   ensureStorageFile();
-  console.log(`Servidor rodando na porta ${PORT} | Servindo estáticos de: ${PUBLIC_DIR}`);
+  console.log(`Servidor rodando na porta ${PORT} | Pasta estática: ${PUBLIC_DIR}`);
 });

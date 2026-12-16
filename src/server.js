@@ -300,13 +300,12 @@ function isValidPhone(phone) {
 
 function validateCheckoutPayload(payload) {
   const errors = [];
-  const subscriberName = String(payload?.subscriberName || payload?.name || '').trim();
+  const rawName = String(payload?.subscriberName || payload?.name || payload?.fullName || '').trim();
   const email = normalizeEmail(payload?.subscriberEmail || payload?.email);
   const phoneDigits = normalizePhone(payload?.subscriberPhone || payload?.phone || payload?.whatsapp);
 
-  if (!subscriberName || subscriberName.length < 2) {
-    errors.push('Nome do assinante é obrigatório.');
-  }
+  const subscriberName = rawName || (email ? email.split('@')[0] : 'Assinante');
+
   if (!isValidEmail(email)) {
     errors.push('E-mail válido é obrigatório para comunicações e conformidade com a LGPD.');
   }
@@ -325,11 +324,11 @@ function validateCheckoutPayload(payload) {
 
 function createSubscriptionRecord(payload) {
   const nowIso = new Date().toISOString().split('T')[0];
-  const checkoutMode = String(payload?.mode || payload?.checkoutType || '').toLowerCase();
+  const checkoutMode = String(payload?.mode || payload?.checkoutType || payload?.plan || '').toLowerCase();
   const isTrial =
     payload?.isTrial !== undefined
       ? Boolean(payload.isTrial)
-      : checkoutMode === 'trial' || checkoutMode === 'free_trial' || checkoutMode === 'teste_7_dias';
+      : checkoutMode.includes('trial') || checkoutMode.includes('teste') || checkoutMode.includes('7');
 
   const trialDays = isTrial ? (Number(payload?.trialDays) > 0 ? Number(payload.trialDays) : 7) : 0;
   const startDate = payload?.startDate || nowIso;
@@ -708,6 +707,24 @@ app.post('/api/subscriptions', (req, res, next) => {
 
 app.post('/api/subscriptions/checkout', (req, res) => {
   return handleCheckoutOrSubscriptionCreate(req, res);
+});
+
+app.post('/api/checkout', (req, res) => {
+  return handleCheckoutOrSubscriptionCreate(req, res);
+});
+
+app.post('/api/subscriptions/trial', (req, res) => {
+  return handleCheckoutOrSubscriptionCreate(
+    { ...req.body, isTrial: true, trialDays: req.body?.trialDays || 7 },
+    res
+  );
+});
+
+app.post('/api/subscriptions/upgrade', (req, res) => {
+  return handleCheckoutOrSubscriptionCreate(
+    { ...req.body, isTrial: false, checkoutType: 'subscription_upgrade' },
+    res
+  );
 });
 
 app.get('/api/subscriptions/alerts', async (req, res) => {

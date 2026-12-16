@@ -1244,4 +1244,23 @@ document.addEventListener('DOMContentLoaded', async () => {
   renderGoalsSection();
   await fetchTransactionsFromApi();
   renderTransactionsTable();
+});document.addEventListener('DOMContentLoaded', async () => {
+  try {
+    if (typeof loadGoals === 'function') loadGoals();
+    if (typeof loadInstallmentPlans === 'function') loadInstallmentPlans();
+    if (typeof initBalanceToggle === 'function') initBalanceToggle();
+    if (typeof initAuthForms === 'function') initAuthForms();
+    if (typeof initPlansAndTrialControls === 'function') initPlansAndTrialControls();
+    if (typeof initGoalsForm === 'function') initGoalsForm();
+    if (typeof renderGoalsSection === 'function') renderGoalsSection();
+
+    if (typeof fetchTransactionsFromApi === 'function') {
+      await fetchTransactionsFromApi();
+    }
+    if (typeof renderTransactionsTable === 'function') {
+      renderTransactionsTable();
+    }
+  } catch (err) {
+    console.error('Erro na inicialização do script.js:', err);
+  }
 });

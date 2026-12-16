@@ -87,7 +87,6 @@
     console.log('[Meu Financeiro]:', message);
   }
 
-  // Navegação entre seções
   function showSection(sectionId) {
     state.activeSection = sectionId;
     const sections = document.querySelectorAll('.app-section');
@@ -118,7 +117,6 @@
     if (appScreen) appScreen.style.display = 'flex';
   }
 
-  // Cálculo e renderização do Dashboard
   function computeSummary() {
     let income = 0;
     let expense = 0;
@@ -205,7 +203,6 @@
     container.innerHTML = `<div style="display: flex; align-items: flex-end; gap: 10px; overflow-x: auto; padding-top: 6px;">${barsHtml}</div>`;
   }
 
-  // Lançamentos
   function getFilteredTransactions() {
     return state.transactions.filter((tx) => {
       if (state.filterStartDate && tx.date < state.filterStartDate) return false;
@@ -262,7 +259,6 @@
     });
   }
 
-  // Parcelados
   function renderInstallments() {
     const listEl = document.getElementById('installments-list');
     if (!listEl) return;
@@ -321,7 +317,6 @@
     });
   }
 
-  // Metas
   function renderGoals() {
     const grid = document.getElementById('goals-list');
     if (!grid) return;
@@ -354,7 +349,6 @@
     });
   }
 
-  // Planos e API de assinaturas
   function renderSubscriptionBanner() {
     const bannerText = document.getElementById('trial-status-text');
     if (!bannerText) return;
@@ -401,7 +395,128 @@
     }
   }
 
-  // Voz (Web Speech API quando disponível)
+  function addTransaction(txData) {
+    state.transactions.unshift({
+      id: String(Date.now()),
+      description: txData.description,
+      amount: txData.amount,
+      date: txData.date || todayISO(),
+      type: txData.type || 'expense',
+      category: txData.category || 'Outros',
+      totalInstallments: txData.totalInstallments || 1,
+      paidInstallments: 0
+    });
+    saveState();
+    renderAll();
+  }
+
+  function parseBRLNumber(raw) {
+    if (!raw) return 0;
+    const cleaned = String(raw).replace(/\s+/g, '');
+    if (cleaned.includes(',') && cleaned.includes('.')) {
+      return parseFloat(cleaned.replace(/\./g, '').replace(',', '.'));
+    }
+    if (cleaned.includes(',')) {
+      return parseFloat(cleaned.replace(',', '.'));
+    }
+    return parseFloat(cleaned);
+  }
+
+  function parseSpokenTransaction(transcript) {
+    const text = String(transcript || '').toLowerCase().trim();
+
+    let type = 'expense';
+    if (/\b(entrada|recebi|receita|salario|salário|ganhei|pix recebido|cliente pagou)\b/i.test(text)) {
+      type = 'income';
+    } else if (/\b(investimento|investir|aporte|poupanca|poupança|acoes|ações|tesouro|cdb)\b/i.test(text)) {
+      type = 'investment';
+    }
+
+    let category = type === 'income' ? 'Salário' : 'Outros';
+    if (/\b(mercado|supermercado|restaurante|padaria|lanche|comida|ifood|acougue|açougue|feira)\b/i.test(text)) {
+      category = 'Alimentação';
+    } else if (/\b(aluguel|condominio|condomínio|luz|energia|agua|água|internet|moradia|gas|gás)\b/i.test(text)) {
+      category = 'Moradia';
+    } else if (/\b(gasolina|combustivel|combustível|uber|99|onibus|ônibus|metro|metrô|carro|oficina|estacionamento)\b/i.test(text)) {
+      category = 'Veículo';
+    } else if (/\b(farmacia|farmácia|medico|médico|saude|saúde|hospital|dentista|exame|remedio|remédio)\b/i.test(text)) {
+      category = 'Saúde';
+    } else if (/\b(salario|salário|pagamento|freela|freelancer|comissao|comissão)\b/i.test(text)) {
+      category = 'Salário';
+    } else if (/\b(investimento|investir|aporte|poupanca|poupança|reserva|cdb|acoes|ações)\b/i.test(text)) {
+      category = 'Investimentos';
+    }
+
+    let amount = 0;
+    const currencyMatch = text.match(/r\$\s*(\d+(?:[.,]\d{1,2})?)/i);
+    if (currencyMatch) {
+      amount = parseBRLNumber(currencyMatch[1]);
+    } else {
+      const wordAmountMatch = text.match(/(\d+(?:[.,]\d{1,2})?)\s*(?:reais|real|conto)\b/i);
+      if (wordAmountMatch) {
+        amount = parseBRLNumber(wordAmountMatch[1]);
+      } else {
+        const contextAmountMatch = text.match(/(?:custou|valor(?:\s+de)?|no\s+valor(?:\s+de)?|de|por)\s+(\d+(?:[.,]\d{1,2})?)\b/i);
+        if (contextAmountMatch) {
+          amount = parseBRLNumber(contextAmountMatch[1]);
+        } else {
+          const fallbackNumber = text.match(/\b(\d+(?:[.,]\d{1,2})?)\b/);
+          if (fallbackNumber) {
+            amount = parseBRLNumber(fallbackNumber[1]);
+          }
+        }
+      }
+    }
+
+    let totalInstallments = 1;
+    const installmentsMatch = text.match(/\b(\d{1,2})\s*(?:x|vezes|parcelas?)\b/i);
+    if (installmentsMatch) {
+      const num = parseInt(installmentsMatch[1], 10);
+      if (Number.isFinite(num) && num > 1 && num <= 60) {
+        totalInstallments = num;
+      }
+    }
+
+    const cleanDesc = String(transcript || '')
+      .replace(/r\$\s*\d+(?:[.,]\d{1,2})?/gi, '')
+      .replace(/\b\d+(?:[.,]\d{1,2})?\s*(?:reais|real|conto)\b/gi, '')
+      .replace(/\b\d{1,2}\s*(?:x|vezes|parcelas?)\b/gi, '')
+      .replace(/\b(custou|no valor de|valor de|valor|de|por)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const description = cleanDesc
+      ? cleanDesc.charAt(0).toUpperCase() + cleanDesc.slice(1)
+      : 'Lançamento por Voz';
+
+    return {
+      description,
+      amount: Number.isFinite(amount) && amount > 0 ? amount : 0,
+      date: todayISO(),
+      type,
+      category,
+      totalInstallments
+    };
+  }
+
+  function syncFormWithTransaction(txData) {
+    const descInput = document.getElementById('description');
+    const amountInput = document.getElementById('amount');
+    const dateInput = document.getElementById('date');
+    const typeSelect = document.getElementById('type');
+    const categorySelect = document.getElementById('category');
+    const installmentsInput = document.getElementById('installments');
+
+    if (descInput) descInput.value = txData.description;
+    if (amountInput && txData.amount > 0) amountInput.value = String(txData.amount);
+    if (dateInput) dateInput.value = txData.date || todayISO();
+    if (typeSelect) typeSelect.value = txData.type;
+    if (categorySelect && Array.from(categorySelect.options).some((opt) => opt.value === txData.category)) {
+      categorySelect.value = txData.category;
+    }
+    if (installmentsInput) installmentsInput.value = String(txData.totalInstallments || 1);
+  }
+
   function setupVoice() {
     const recordBtn = document.getElementById('start-record-btn');
     const resultBox = document.getElementById('voice-result');
@@ -420,6 +535,7 @@
     const recognition = new SpeechRecognition();
     recognition.lang = 'pt-BR';
     recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
 
     recordBtn.addEventListener('click', () => {
       if (state.isRecording) {
@@ -432,16 +548,23 @@
     });
 
     recognition.onresult = (event) => {
-      const text = event.results[0][0].transcript;
+      const transcript = event.results[0][0].transcript;
       if (resultBox && transcriptEl) {
         resultBox.style.display = 'block';
-        transcriptEl.textContent = text;
+        transcriptEl.textContent = transcript;
       }
-      const descInput = document.getElementById('description');
-      if (descInput && !descInput.value) {
-        descInput.value = text;
+
+      const txData = parseSpokenTransaction(transcript);
+      syncFormWithTransaction(txData);
+
+      if (!txData.amount || txData.amount <= 0) {
+        notifyUser(`Ouvi "${transcript}", mas não identifiquei o valor. Complete o valor para salvar.`);
+        return;
       }
-      notifyUser(`Capturado: "${text}"`);
+
+      addTransaction(txData);
+      const parcelaTxt = txData.totalInstallments > 1 ? ` (${txData.totalInstallments}x)` : '';
+      notifyUser(`Lançado: ${txData.description} — ${formatBRL(txData.amount)}${parcelaTxt} [${txData.category}]`);
     };
 
     recognition.onend = () => {
@@ -492,22 +615,18 @@
 
         if (!desc || !Number.isFinite(amount) || amount <= 0) return;
 
-        state.transactions.unshift({
-          id: String(Date.now()),
+        addTransaction({
           description: desc,
           amount,
           date,
           type,
           category,
-          totalInstallments,
-          paidInstallments: 0
+          totalInstallments
         });
 
-        saveState();
         txForm.reset();
         const dateInput = document.getElementById('date');
         if (dateInput) dateInput.value = todayISO();
-        renderAll();
       });
     }
 

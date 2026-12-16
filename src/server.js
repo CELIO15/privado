@@ -5,7 +5,17 @@ const path = require('path');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const PUBLIC_DIR = path.join(__dirname, 'public');
+
+const CANDIDATE_DIRS = [
+  path.join(__dirname, 'frontend'),
+  path.join(__dirname, 'public'),
+  __dirname
+];
+
+const PUBLIC_DIR =
+  CANDIDATE_DIRS.find((dir) => fs.existsSync(path.join(dir, 'index.html'))) ||
+  path.join(__dirname, 'frontend');
+
 const DATA_DIR = path.join(__dirname, 'data');
 const SUBSCRIPTIONS_FILE = path.join(DATA_DIR, 'subscriptions.json');
 
@@ -44,7 +54,11 @@ function normalizePhone(phone) {
 }
 
 app.get('/api/health', (req, res) => {
-  res.json({ ok: true, service: 'subscriptions-backend' });
+  res.json({
+    ok: true,
+    service: 'subscriptions-backend',
+    publicDir: PUBLIC_DIR
+  });
 });
 
 app.post('/api/subscriptions/checkout', async (req, res) => {
@@ -197,7 +211,7 @@ app.post('/api/subscriptions/check-alerts', async (req, res) => {
   res.json({ ok: true, message: 'Verificação de alertas executada.' });
 });
 
-// Fallback para servir o front-end caso a rota não seja da API
+// Fallback para servir o index.html em rotas que não são da API
 app.use((req, res, next) => {
   if (req.path.startsWith('/api/')) {
     return next();
@@ -206,7 +220,9 @@ app.use((req, res, next) => {
   if (fs.existsSync(indexPath)) {
     return res.sendFile(indexPath);
   }
-  return res.status(404).send('Arquivo index.html não encontrado na pasta public.');
+  return res
+    .status(404)
+    .send('Arquivo index.html não encontrado nas pastas frontend, public ou raiz.');
 });
 
 // Verifica vencimentos a cada 1 hora enquanto o servidor estiver ativo
@@ -218,5 +234,5 @@ setInterval(() => {
 
 app.listen(PORT, () => {
   ensureStorageFile();
-  console.log(`Servidor rodando na porta ${PORT}`);
+  console.log(`Servidor rodando na porta ${PORT} | Servindo estáticos de: ${PUBLIC_DIR}`);
 });

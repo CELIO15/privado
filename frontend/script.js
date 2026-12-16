@@ -180,27 +180,85 @@
       if (tx.type === 'income') running += amt;
       else running -= amt;
       return { date: formatDateBR(tx.date), value: running };
+    }).slice(-10);
+
+    const width = 640;
+    const height = 190;
+    const padLeft = 44;
+    const padRight = 24;
+    const padTop = 26;
+    const padBottom = 34;
+
+    const values = points.map((p) => p.value);
+    const minVal = Math.min(0, ...values);
+    const maxVal = Math.max(0, ...values);
+    const range = Math.max(1, maxVal - minVal);
+
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+
+    const coords = points.map((pt, idx) => {
+      const x =
+        points.length === 1
+          ? padLeft + plotW / 2
+          : padLeft + (idx / (points.length - 1)) * plotW;
+      const y = padTop + ((maxVal - pt.value) / range) * plotH;
+      return { ...pt, x, y };
     });
 
-    const maxAbs = Math.max(100, ...points.map((p) => Math.abs(p.value)));
-    const barsHtml = points
-      .slice(-8)
-      .map((pt) => {
-        const heightPct = Math.max(8, Math.round((Math.abs(pt.value) / maxAbs) * 100));
-        const color = pt.value >= 0 ? '#10b981' : '#ef4444';
+    const polylinePoints = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+    const lastValue = coords[coords.length - 1].value;
+    const lineColor = lastValue >= 0 ? '#10b981' : '#ef4444';
+
+    const zeroY = padTop + ((maxVal - 0) / range) * plotH;
+    const areaPath =
+      coords.length > 1
+        ? `M ${coords[0].x.toFixed(1)} ${zeroY.toFixed(1)} L ${coords
+            .map((c) => `${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
+            .join(' L ')} L ${coords[coords.length - 1].x.toFixed(1)} ${zeroY.toFixed(1)} Z`
+        : '';
+
+    const gridLines = [0, 0.5, 1]
+      .map((ratio) => {
+        const y = padTop + ratio * plotH;
+        const val = maxVal - ratio * range;
         return `
-          <div style="flex: 1; min-width: 46px; display: flex; flex-direction: column; align-items: center; gap: 6px;">
-            <span style="font-size: 0.72rem; color: var(--text-secondary);">${formatBRL(pt.value)}</span>
-            <div style="width: 100%; height: 110px; display: flex; align-items: flex-end; background: rgba(255,255,255,0.04); border-radius: 6px; padding: 3px;">
-              <div style="width: 100%; height: ${heightPct}%; background: ${color}; border-radius: 4px; transition: height 0.2s ease;"></div>
-            </div>
-            <span style="font-size: 0.72rem; color: var(--text-secondary);">${pt.date}</span>
-          </div>
+          <line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${width - padRight}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.08)" stroke-dasharray="4 4" />
+          <text x="${padLeft - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="rgba(255,255,255,0.55)" font-size="10">${Math.round(val)}</text>
         `;
       })
       .join('');
 
-    container.innerHTML = `<div style="display: flex; align-items: flex-end; gap: 10px; overflow-x: auto; padding-top: 6px;">${barsHtml}</div>`;
+    const dotsAndLabels = coords
+      .map((c) => {
+        const dotColor = c.value >= 0 ? '#10b981' : '#ef4444';
+        return `
+          <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="4.5" fill="${dotColor}" stroke="#0f172a" stroke-width="1.5" />
+          <text x="${c.x.toFixed(1)}" y="${(c.y - 9).toFixed(1)}" text-anchor="middle" fill="#e2e8f0" font-size="10">${formatBRL(c.value)}</text>
+          <text x="${c.x.toFixed(1)}" y="${height - 10}" text-anchor="middle" fill="rgba(255,255,255,0.6)" font-size="10">${c.date}</text>
+        `;
+      })
+      .join('');
+
+    container.innerHTML = `
+      <div style="width: 100%; overflow-x: auto;">
+        <svg viewBox="0 0 ${width} ${height}" style="width: 100%; min-width: 360px; height: auto; display: block;">
+          ${gridLines}
+          <line x1="${padLeft}" y1="${zeroY.toFixed(1)}" x2="${width - padRight}" y2="${zeroY.toFixed(1)}" stroke="rgba(255,255,255,0.22)" stroke-width="1" />
+          ${
+            areaPath
+              ? `<path d="${areaPath}" fill="${lineColor}" fill-opacity="0.14" />`
+              : ''
+          }
+          ${
+            coords.length > 1
+              ? `<polyline fill="none" stroke="${lineColor}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="${polylinePoints}" />`
+              : ''
+          }
+          ${dotsAndLabels}
+        </svg>
+      </div>
+    `;
   }
 
   function getFilteredTransactions() {
@@ -517,8 +575,20 @@
     if (installmentsInput) installmentsInput.value = String(txData.totalInstallments || 1);
   }
 
+  function resetTransactionFormAndVoiceBox(resultBox, transcriptEl) {
+    const txForm = document.getElementById('transaction-form');
+    if (txForm) txForm.reset();
+
+    const dateInput = document.getElementById('date');
+    if (dateInput) dateInput.value = todayISO();
+
+    if (resultBox) resultBox.style.display = 'none';
+    if (transcriptEl) transcriptEl.textContent = '';
+  }
+
   function setupVoice() {
     const recordBtn = document.getElementById('start-record-btn');
+    const wavesEl = document.getElementById('voice-waves');
     const resultBox = document.getElementById('voice-result');
     const transcriptEl = document.getElementById('voice-transcript');
 
@@ -537,12 +607,20 @@
     recognition.interimResults = false;
     recognition.maxAlternatives = 1;
 
+    function setRecordingState(active) {
+      state.isRecording = active;
+      recordBtn.classList.toggle('recording', active);
+      if (wavesEl) {
+        wavesEl.classList.toggle('active', active);
+      }
+    }
+
     recordBtn.addEventListener('click', () => {
       if (state.isRecording) {
         recognition.stop();
         return;
       }
-      state.isRecording = true;
+      setRecordingState(true);
       notifyUser('Ouvindo... fale seu lançamento.');
       recognition.start();
     });
@@ -558,21 +636,23 @@
       syncFormWithTransaction(txData);
 
       if (!txData.amount || txData.amount <= 0) {
-        notifyUser(`Ouvi "${transcript}", mas não identifiquei o valor. Complete o valor para salvar.`);
+        notifyUser(`Ouvi "${transcript}", mas não identifiquei o valor. Complete-o para salvar.`);
         return;
       }
 
       addTransaction(txData);
+      resetTransactionFormAndVoiceBox(resultBox, transcriptEl);
+
       const parcelaTxt = txData.totalInstallments > 1 ? ` (${txData.totalInstallments}x)` : '';
-      notifyUser(`Lançado: ${txData.description} — ${formatBRL(txData.amount)}${parcelaTxt} [${txData.category}]`);
+      notifyUser(`Lançado automaticamente: ${txData.description} — ${formatBRL(txData.amount)}${parcelaTxt} [${txData.category}]`);
     };
 
     recognition.onend = () => {
-      state.isRecording = false;
+      setRecordingState(false);
     };
 
     recognition.onerror = () => {
-      state.isRecording = false;
+      setRecordingState(false);
       notifyUser('Não foi possível capturar o áudio.');
     };
   }

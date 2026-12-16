@@ -77,10 +77,14 @@ function renderTransactionsTable() {
     } else {
       listForSummary.forEach((tx) => {
         const tr = document.createElement('tr');
-        const icon = getCategoryIcon(tx.category || 'Outros');
-        const amountFormatted = formatCurrency(tx.amount, true);
+        const icon = typeof getCategoryIcon === 'function' ? getCategoryIcon(tx.category || 'Outros') : '';
+        const dateText = typeof formatDateBr === 'function' ? formatDateBr(tx.date) : (tx.date || '');
+        const amountFormatted =
+          typeof formatCurrency === 'function'
+            ? formatCurrency(tx.amount, true)
+            : String(tx.amount ?? 0);
         tr.innerHTML = `
-          <td>${formatDateBr(tx.date)}</td>
+          <td>${dateText}</td>
           <td>${tx.description || 'Lançamento'}</td>
           <td>${icon} ${tx.category || 'Outros'}</td>
           <td>${tx.type === 'income' ? 'Entrada' : tx.type === 'investment' ? 'Investimento' : 'Saída'}</td>
@@ -91,8 +95,13 @@ function renderTransactionsTable() {
     }
   }
 
-  renderBalanceEvolutionChart(listForSummary);
-  updateMonthlyBudget(listForSummary);
+  if (typeof renderBalanceEvolutionChart === 'function') {
+    renderBalanceEvolutionChart(listForSummary);
+  }
+  if (typeof updateMonthlyBudget === 'function') {
+    updateMonthlyBudget(listForSummary);
+  }
+  ensureFixedIncomeControl();
 }
 
 function normalizeTextForMatch(text) {
@@ -183,9 +192,12 @@ function formatFixedIncomeDisplayText() {
   if (isBalanceHidden) {
     return 'R$ ••••••';
   }
-  return fixedMonthlyIncome > 0
+  if (fixedMonthlyIncome <= 0) {
+    return 'Não definida';
+  }
+  return typeof formatCurrency === 'function'
     ? formatCurrency(fixedMonthlyIncome, false)
-    : 'Não definida';
+    : `R$ ${fixedMonthlyIncome.toFixed(2).replace('.', ',')}`;
 }
 
 function ensureFixedIncomeControl() {
@@ -664,9 +676,7 @@ function initPlansAndTrialControls() {
       }
     });
   }
-}
-
-function initAuthForms() {
+}function initAuthForms() {
   const showRegisterBtn = document.getElementById('show-register-btn');
   const showLoginBtn = document.getElementById('show-login-btn');
   const loginForm = document.getElementById('login-form');
@@ -798,6 +808,13 @@ function saveGoals() {
   localStorage.setItem(STORAGE_GOALS_KEY, JSON.stringify(goals));
 }
 
+function formatGoalCurrency(val) {
+  if (typeof formatCurrency === 'function') {
+    return formatCurrency(val, false);
+  }
+  return `R$ ${Number(val || 0).toFixed(2).replace('.', ',')}`;
+}
+
 function renderGoalsSection() {
   const container = document.getElementById('goals-list');
   if (!container) return;
@@ -827,7 +844,7 @@ function renderGoalsSection() {
         <span style="font-size: 0.8rem; color: var(--text-secondary);">${pct.toFixed(0)}%</span>
       </div>
       <div style="font-size: 0.85rem; color: var(--text-secondary);">
-        ${formatCurrency(current, false)} de ${formatCurrency(target, false)}
+        ${formatGoalCurrency(current)} de ${formatGoalCurrency(target)}
       </div>
       <div style="width: 100%; height: 8px; border-radius: 999px; background: rgba(147, 197, 253, 0.16); overflow: hidden;">
         <div style="width: ${pct.toFixed(1)}%; height: 100%; background: var(--accent);"></div>
@@ -855,25 +872,25 @@ function initGoalsForm() {
     const targetInput =
       document.getElementById('goal-target') ||
       document.getElementById('goal-amount') ||
-      form.querySelectorAll('input[type="number"]')[0];
+      form.querySelectorAll('input[type="number"], input[type="text"]')[1];
     const currentInput =
       document.getElementById('goal-current') ||
-      form.querySelectorAll('input[type="number"]')[1];
+      document.getElementById('goal-saved');
 
-    const name = (nameInput?.value || '').trim();
+    const name = String(nameInput?.value || '').trim();
     const targetAmount = parseNumberValue(targetInput?.value);
     const currentAmount = parseNumberValue(currentInput?.value);
 
     if (!name || targetAmount <= 0) {
-      alert('Informe o nome da meta e um valor alvo maior que zero.');
+      alert('Informe um nome e um valor alvo válido para a meta.');
       return;
     }
 
-    goals.unshift({
-      id: `goal_${Date.now()}`,
+    goals.push({
+      id: String(Date.now()),
       name,
       targetAmount,
-      currentAmount
+      currentAmount: Math.max(0, currentAmount)
     });
 
     saveGoals();
@@ -882,369 +899,7 @@ function initGoalsForm() {
   });
 }
 
-function loadInstallmentPlans() {
-  try {
-    const raw = localStorage.getItem(STORAGE_INSTALLMENTS_KEY);
-    installmentPlans = raw ? JSON.parse(raw) : [];
-  } catch (e) {
-    installmentPlans = [];
-  }
-}
-
-function saveInstallmentPlans() {
-  localStorage.setItem(STORAGE_INSTALLMENTS_KEY, JSON.stringify(installmentPlans));
-}
-
-function formatCurrency(value, respectPrivacy = false) {
-  if (respectPrivacy && isBalanceHidden) {
-    return 'R$ ••••••';
-  }
-  return Number(value || 0).toLocaleString('pt-BR', {
-    style: 'currency',
-    currency: 'BRL'
-  });
-}
-
-function formatDateBr(isoDate) {
-  if (!isoDate) return '-';
-  const parts = isoDate.split('-');
-  if (parts.length !== 3) return isoDate;
-  return `${parts[2]}/${parts[1]}/${parts[0]}`;
-}
-
-function addMonthsToIsoDate(isoDate, monthsToAdd) {
-  const parts = (isoDate || new Date().toISOString().split('T')[0]).split('-').map(Number);
-  const year = parts[0];
-  const monthIndex = parts[1] - 1;
-  const day = parts[2];
-
-  const targetDate = new Date(year, monthIndex + monthsToAdd, 1);
-  const lastDayOfTargetMonth = new Date(
-    targetDate.getFullYear(),
-    targetDate.getMonth() + 1,
-    0
-  ).getDate();
-  targetDate.setDate(Math.min(day, lastDayOfTargetMonth));
-
-  const y = targetDate.getFullYear();
-  const m = String(targetDate.getMonth() + 1).padStart(2, '0');
-  const d = String(targetDate.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function getCategoryIcon(category) {
-  const icons = {
-    'Alimentação': '🍽️',
-    'Moradia': '🏠',
-    'Veículo': '🚗',
-    'Saúde': '❤️',
-    'Pet': '🐾',
-    'Pets': '🐾',
-    'Transporte': '🚗',
-    'Salário': '💼',
-    'Investimentos': '📈',
-    'Outros': '📌'
-  };
-  return icons[category] || '📌';
-}
-
-function updateToggleBalanceButton() {
-  const btn = document.getElementById('toggle-balance-btn');
-  if (!btn) return;
-  btn.textContent = isBalanceHidden ? '🙈' : '👁️';
-  btn.title = isBalanceHidden ? 'Mostrar saldo e receita fixa' : 'Ocultar saldo e receita fixa';
-}
-
-function initBalanceToggle() {
-  const btn = document.getElementById('toggle-balance-btn');
-  updateToggleBalanceButton();
-  if (!btn) return;
-
-  btn.addEventListener('click', () => {
-    isBalanceHidden = !isBalanceHidden;
-    localStorage.setItem(STORAGE_HIDE_BALANCE_KEY, String(isBalanceHidden));
-    updateToggleBalanceButton();
-    renderTransactionsTable();
-  });
-}
-
-function getCurrentMonthPrefix() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  return `${y}-${m}`;
-}
-
-function findBalanceEvolutionContainer() {
-  const directIds = [
-    'evolucao-saldo-chart',
-    'balance-evolution-chart',
-    'balance-chart',
-    'evolution-chart',
-    'saldo-evolution-container'
-  ];
-
-  for (const id of directIds) {
-    const el = document.getElementById(id);
-    if (el) return el;
-  }
-
-  const headings = Array.from(document.querySelectorAll('h1, h2, h3, h4, strong, span, p, div, label'));
-  const targetHeading = headings.find((el) => {
-    if (el.querySelector && el.querySelector('h1, h2, h3, h4, strong, span, p')) return false;
-    const text = (el.textContent || '').trim().toLowerCase();
-    return text === 'evolução do saldo (r$)' || text === 'evolução do saldo';
-  });
-
-  if (targetHeading) {
-    const card =
-      targetHeading.closest('.summary-card, .card, section, article, [class*="box"], [class*="panel"]') ||
-      targetHeading.parentElement;
-    if (card) {
-      let host = card.querySelector('[data-balance-evolution-host="true"]');
-      if (!host) {
-        host = document.createElement('div');
-        host.setAttribute('data-balance-evolution-host', 'true');
-        host.style.width = '100%';
-        host.style.minHeight = '195px';
-        host.style.marginTop = '10px';
-        targetHeading.insertAdjacentElement('afterend', host);
-      }
-      return host;
-    }
-  }
-
-  return null;
-}
-
-function getBalanceEvolutionSeries(list = transactions) {
-  const sorted = [...list].sort((a, b) => {
-    const dateA = a.date || '';
-    const dateB = b.date || '';
-    if (dateA !== dateB) return dateA.localeCompare(dateB);
-    return Number(a.id || 0) - Number(b.id || 0);
-  });
-
-  let runningBalance = 0;
-  const points = [];
-
-  sorted.forEach((item, index) => {
-    const val = Number(item.amount) || 0;
-    if (item.type === 'income') runningBalance += val;
-    else if (item.type === 'expense' || item.type === 'investment') runningBalance -= val;
-
-    points.push({
-      label: item.date ? formatDateBr(item.date) : `#${index + 1}`,
-      description: item.description || 'Lançamento',
-      balance: Number(runningBalance.toFixed(2))
-    });
-  });
-
-  return points;
-}
-
-function renderBalanceEvolutionChart(list = transactions) {
-  const container = findBalanceEvolutionContainer();
-  if (!container) return;
-
-  const rawPoints = getBalanceEvolutionSeries(list);
-
-  const displayPoints =
-    rawPoints.length === 0
-      ? [
-          { label: 'Início', description: 'Saldo inicial', balance: 0 },
-          { label: 'Atual', description: 'Sem movimentações', balance: 0 }
-        ]
-      : rawPoints.length === 1
-        ? [{ label: 'Início', description: 'Saldo inicial', balance: 0 }, rawPoints[0]]
-        : rawPoints;
-
-  const svgWidth = 520;
-  const svgHeight = 165;
-  const padLeft = 18;
-  const padRight = 18;
-  const padTop = 18;
-  const padBottom = 24;
-
-  const values = displayPoints.map((p) => p.balance);
-  const maxVal = Math.max(...values);
-  const minVal = Math.min(...values);
-  const range = maxVal - minVal || 1;
-
-  const coords = displayPoints.map((pt, idx) => {
-    const usableW = svgWidth - padLeft - padRight;
-    const usableH = svgHeight - padTop - padBottom;
-    const x =
-      displayPoints.length === 1
-        ? svgWidth / 2
-        : padLeft + (idx / (displayPoints.length - 1)) * usableW;
-    const norm = maxVal === minVal ? 0.5 : (pt.balance - minVal) / range;
-    const y = padTop + (1 - norm) * usableH;
-    return { ...pt, x, y };
-  });
-
-  const linePath = coords
-    .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
-    .join(' ');
-
-  const baselineY = svgHeight - padBottom;
-  const firstPt = coords[0];
-  const lastPt = coords[coords.length - 1];
-  const areaPath = `${linePath} L${lastPt.x.toFixed(1)} ${baselineY.toFixed(1)} L${firstPt.x.toFixed(1)} ${baselineY.toFixed(1)} Z`;
-
-  const circlesSvg = coords
-    .map((pt) => {
-      const formattedVal = formatCurrency(pt.balance, true);
-      const titleText = `${pt.label} - ${pt.description}: ${formattedVal}`;
-      return `
-        <circle
-          cx="${pt.x.toFixed(1)}"
-          cy="${pt.y.toFixed(1)}"
-          r="4.2"
-          fill="#60a5fa"
-          stroke="#050f21"
-          stroke-width="2"
-        >
-          <title>${titleText}</title>
-        </circle>
-      `;
-    })
-    .join('');
-
-  const latestBalanceFormatted = formatCurrency(lastPt.balance, true);
-  const statusSubtitle =
-    rawPoints.length === 0
-      ? 'Aguardando lançamentos para traçar histórico'
-      : `${rawPoints.length} registro(s) no período`;
-
-  container.innerHTML = `
-    <div style="background: linear-gradient(135deg, #050f21 0%, #091e42 52%, #0f3470 100%); border: 1px solid rgba(96, 165, 250, 0.35); border-radius: 14px; padding: 14px 16px; box-shadow: 0 10px 24px rgba(3, 10, 24, 0.45);">
-      <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px;">
-        <span style="font-size: 0.78rem; letter-spacing: 0.04em; text-transform: uppercase; color: #93c5fd; font-weight: 600;">
-          Curva de Saldo · ${statusSubtitle}
-        </span>
-        <strong style="font-size: 0.98rem; color: #eff6ff;">
-          ${latestBalanceFormatted}
-        </strong>
-      </div>
-
-      <svg
-        viewBox="0 0 ${svgWidth} ${svgHeight}"
-        style="width: 100%; height: 155px; display: block;"
-        role="img"
-        aria-label="Gráfico de evolução do saldo"
-      >
-        <defs>
-          <linearGradient id="darkBlueAreaGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.68" />
-            <stop offset="55%" stop-color="#1d4ed8" stop-opacity="0.30" />
-            <stop offset="100%" stop-color="#050f21" stop-opacity="0.04" />
-          </linearGradient>
-          <linearGradient id="darkBlueLineGrad" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stop-color="#60a5fa" />
-            <stop offset="100%" stop-color="#bfdbfe" />
-          </linearGradient>
-        </defs>
-
-        <line
-          x1="${padLeft}"
-          y1="${baselineY}"
-          x2="${svgWidth - padRight}"
-          y2="${baselineY}"
-          stroke="rgba(147, 197, 253, 0.25)"
-          stroke-width="1"
-          stroke-dasharray="4 4"
-        />
-
-        <path d="${areaPath}" fill="url(#darkBlueAreaGrad)" />
-        <path
-          d="${linePath}"
-          fill="none"
-          stroke="url(#darkBlueLineGrad)"
-          stroke-width="2.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-        ${circlesSvg}
-      </svg>
-
-      <div style="display: flex; justify-content: space-between; font-size: 0.74rem; color: #93c5fd; margin-top: 4px;">
-        <span>${firstPt.label}</span>
-        <span>${lastPt.label}</span>
-      </div>
-    </div>
-  `;
-}
-
-function updateMonthlyBudget(listForSummary) {
-  ensureFixedIncomeControl();
-
-  const barEl = document.getElementById('monthly-consumption-bar');
-  const labelEl = document.getElementById('monthly-consumption-label');
-  const messageEl = document.getElementById('monthly-alert-message');
-  const alertCardEl = document.getElementById('monthly-budget-alert');
-
-  if (!barEl || !labelEl || !messageEl || !alertCardEl) return;
-
-  const startDate = document.getElementById('filter-start-date')?.value || '';
-  const endDate = document.getElementById('filter-end-date')?.value || '';
-  const hasCustomFilter = Boolean(startDate || endDate);
-
-  const monthPrefix = getCurrentMonthPrefix();
-  const targetList = hasCustomFilter
-    ? listForSummary
-    : transactions.filter((t) => !t.date || t.date.startsWith(monthPrefix));
-
-  let monthlyIncome = 0;
-  let monthlyExpense = 0;
-
-  targetList.forEach((item) => {
-    const val = Number(item.amount) || 0;
-    if (item.type === 'income') monthlyIncome += val;
-    else if (item.type === 'expense') monthlyExpense += val;
-  });
-
-  const baseMonthly = fixedMonthlyIncome > 0 ? fixedMonthlyIncome : monthlyIncome;
-
-  if (baseMonthly <= 0) {
-    barEl.style.width = '0%';
-    barEl.style.background = 'linear-gradient(90deg, #60a5fa, #2563eb)';
-    labelEl.textContent = 'Renda mensal não definida';
-    alertCardEl.style.borderColor = 'var(--border)';
-    messageEl.style.color = 'var(--text-secondary)';
-    messageEl.textContent =
-      monthlyExpense > 0
-        ? `Despesas do mês: ${formatCurrency(monthlyExpense, false)}. Configure sua receita fixa ou registre uma entrada para calcular o percentual.`
-        : 'Configure sua receita fixa mensal ou registre uma entrada para acompanhar o consumo.';
-    return;
-  }
-
-  const rawPct = (monthlyExpense / baseMonthly) * 100;
-  const clampedPct = Math.min(Math.max(rawPct, 0), 100);
-
-  barEl.style.width = `${clampedPct.toFixed(1)}%`;
-  barEl.style.background =
-    rawPct >= 90
-      ? 'linear-gradient(90deg, #ef4444, #991b1b)'
-      : rawPct >= 70
-        ? 'linear-gradient(90deg, #f59e0b, #b45309)'
-        : 'linear-gradient(90deg, #3b82f6, #1d4ed8)';
-  labelEl.textContent = `${rawPct.toFixed(1)}% da renda consumida`;
-  messageEl.style.color = rawPct >= 90 ? '#fca5a5' : 'var(--text-secondary)';
-  messageEl.textContent = `Despesas: ${formatCurrency(monthlyExpense, false)} de ${formatCurrency(baseMonthly, false)}.`;
-}
-
 document.addEventListener('DOMContentLoaded', async () => {
-  loadGoals();
-  loadInstallmentPlans();
-  initBalanceToggle();
-  initAuthForms();
-  initPlansAndTrialControls();
-  initGoalsForm();
-  renderGoalsSection();
-  await fetchTransactionsFromApi();
-  renderTransactionsTable();
-});document.addEventListener('DOMContentLoaded', async () => {
   try {
     if (typeof loadGoals === 'function') loadGoals();
     if (typeof loadInstallmentPlans === 'function') loadInstallmentPlans();

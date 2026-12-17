@@ -772,8 +772,7 @@
     renderAll();
   }
 
-  function parseVoiceCommand(rawTranscript) {
-    const originalText = String(rawTranscript || '').trim();
+  function extractInstallmentsCount(normalizedText) {
     const numberWords = {
       uma: 1,
       um: 1,
@@ -791,6 +790,42 @@
       doze: 12
     };
 
+    const patterns = [
+      /\b(\d{1,2})\s*x\s*(?:de\s*)?(?:r\$\s*)?\d/i,
+      /(?:em|parcelado\s+em|parcelas?\s+em|de)\s+(\d{1,2})\s*(?:x|vezes|parcelas?)\b/i,
+      /\b(\d{1,2})\s*(?:x|vezes|parcelas?)\b/i,
+      /\b0?([2-9]|1[0-2])\s*\/\s*0?([2-9]|1[0-2])\b/
+    ];
+
+    for (const regex of patterns) {
+      const match = normalizedText.match(regex);
+      if (match) {
+        const candidate = parseInt(match[2] || match[1], 10);
+        if (candidate >= 2 && candidate <= 72) {
+          return candidate;
+        }
+      }
+    }
+
+    const wordKeys = Object.keys(numberWords).join('|');
+    const wordRegex = new RegExp(
+      `(?:em|parcelado\\s+em|parcelas?\\s+em|de)\\s+(${wordKeys})\\s*(?:x|vezes|parcelas?)\\b|\\b(${wordKeys})\\s*(?:x|vezes|parcelas?)\\b`,
+      'i'
+    );
+    const wordMatch = normalizedText.match(wordRegex);
+    if (wordMatch) {
+      const word = (wordMatch[1] || wordMatch[2] || '').toLowerCase();
+      const parsedWordInst = numberWords[word] || 1;
+      if (parsedWordInst >= 2 && parsedWordInst <= 72) {
+        return parsedWordInst;
+      }
+    }
+
+    return 1;
+  }
+
+  function parseVoiceCommand(rawTranscript) {
+    const originalText = String(rawTranscript || '').trim();
     const normalized = originalText
       .toLowerCase()
       .normalize('NFD')
@@ -803,38 +838,17 @@
       type = 'investment';
     }
 
-    let totalInstallments = 1;
-    const installmentRegexNumeric =
-      /(?:em|parcelado\s+em|parcelas?\s+em|de)\s+(\d{1,2})\s*(?:x|vezes|parcelas?)\b|\b(\d{1,2})\s*(?:x|vezes|parcelas?)\b/;
-    const matchNumeric = normalized.match(installmentRegexNumeric);
-
-    if (matchNumeric) {
-      const parsedInst = parseInt(matchNumeric[1] || matchNumeric[2], 10);
-      if (parsedInst >= 2 && parsedInst <= 72) {
-        totalInstallments = parsedInst;
-      }
-    } else {
-      const wordKeys = Object.keys(numberWords).join('|');
-      const installmentRegexWords = new RegExp(
-        `(?:em|parcelado\\s+em|parcelas?\\s+em|de)\\s+(${wordKeys})\\s*(?:x|vezes|parcelas?)\\b|\\b(${wordKeys})\\s*(?:x|vezes|parcelas?)\\b`
-      );
-      const matchWords = normalized.match(installmentRegexWords);
-      if (matchWords) {
-        const word = matchWords[1] || matchWords[2];
-        const parsedWordInst = numberWords[word] || 1;
-        if (parsedWordInst >= 2 && parsedWordInst <= 72) {
-          totalInstallments = parsedWordInst;
-        }
-      }
-    }
+    const totalInstallments = extractInstallmentsCount(normalized);
 
     let amount = 0;
-    const currencyMatch = normalized.match(/(?:r\$\s*)?(\d+(?:[.,]\d{1,2})?)(?:\s*(?:reais|real|conto|contos))?/);
+    const currencyMatch = normalized.match(
+      /(?:r\$\s*)(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/i
+    );
     if (currencyMatch) {
       amount = parseCurrencyInput(currencyMatch[1]);
     }
     if (amount <= 0) {
-      const anyNumberMatch = normalized.match(/\b(\d+(?:[.,]\d{1,2})?)\b/);
+      const anyNumberMatch = normalized.match(/\b(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)\b/);
       if (anyNumberMatch) {
         amount = parseCurrencyInput(anyNumberMatch[1]);
       }
@@ -846,7 +860,7 @@
       .replace(/\b(cifrao|reais|real|de|em|no|na|nos|nas|por|para|parcelado|parcelas?|vezes|x)\b/gi, ' ')
       .replace(/\b(uma|um|duas|dois|tr[eê]s|quatro|cinco|seis|sete|oito|nove|dez|onze|doze)\b/gi, ' ')
       .replace(/\b(comprei|gastei|paguei|lancamento|lancar|recebi|entrada|investi|investimento|aporte|no\s+estabelecimento|estabelecimento)\b/gi, ' ')
-      .replace(/\d+(?:[.,]\d{1,2})?/g, ' ')
+      .replace(/\d{1,3}(?:\.\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
 
@@ -874,24 +888,89 @@
   function extractReceiptData(file, rawTextContent) {
     const fileName = String(file?.name || 'comprovante').replace(/\.[^/.]+$/, '');
     const cleanFileName = fileName.replace(/[_-]+/g, ' ').trim();
-    const combinedSource = [rawTextContent || '', cleanFileName].join(' ').trim();
+    const rawText = String(rawTextContent || '').trim();
+    const combinedSource = [rawText, cleanFileName].join(' ').trim();
+    const normalized = combinedSource
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
 
-    const parsedBase = parseVoiceCommand(combinedSource);
+    let type = 'expense';
+    if (/\b(recebi|receita|entrada|salario|deposito|ganhei|freela|venda|pix recebido)\b/.test(normalized)) {
+      type = 'income';
+    } else if (/\b(investi|investimento|aporte|acao|acoes|tesouro|cdb|fii|cripto|bolsa)\b/.test(normalized)) {
+      type = 'investment';
+    }
 
-    let amount = parsedBase.amount;
-    if (!amount || amount <= 0) {
-      const amountCandidates = [
-        ...combinedSource.matchAll(
-          /(?:r\$\s*)?(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})|\d+(?:[.,]\d{1,2})?)/gi
-        )
-      ];
-      for (const m of amountCandidates) {
-        const candidateVal = parseCurrencyInput(m[1]);
-        if (candidateVal > 0 && candidateVal < 10000000) {
-          amount = candidateVal;
-          break;
+    const totalInstallments = extractInstallmentsCount(normalized);
+
+    const lines = rawText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    const moneyRegex = /(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})|\d+,\d{2})/gi;
+    const scoredAmounts = [];
+
+    const scoreSourceText = (textSnippet, baseBonus = 0) => {
+      const normSnippet = textSnippet
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+
+      const isDateOrId =
+        /\b\d{2}[/-]\d{2}[/-]\d{2,4}\b/.test(normSnippet) ||
+        /\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b/.test(normSnippet) ||
+        /\b(cpf|cnpj|cep|protocolo|nsu|autenticacao|codigo|hora)\b/.test(normSnippet);
+
+      let score = baseBonus;
+      if (isDateOrId) score -= 50;
+      if (/r\$/i.test(textSnippet)) score += 15;
+      if (/\b(valor\s*total|total\s*geral|total\s*a\s*pagar|total|valor\s*pago|pago|compra)\b/.test(normSnippet)) {
+        score += 35;
+      }
+      if (/\b(parcela|parcelas|vezes|\d{1,2}\s*x)\b/.test(normSnippet)) {
+        score += 10;
+      }
+      if (/\b(troco|desconto|taxa|juros|multa|saldo|limite)\b/.test(normSnippet)) {
+        score -= 10;
+      }
+
+      for (const m of textSnippet.matchAll(moneyRegex)) {
+        const val = parseCurrencyInput(m[1]);
+        if (val > 0 && val < 10000000) {
+          scoredAmounts.push({
+            value: val,
+            score,
+            hasExplicitTotal: /\b(valor\s*total|total\s*geral|total\s*a\s*pagar|total|valor\s*pago)\b/.test(
+              normSnippet
+            )
+          });
         }
       }
+    };
+
+    lines.forEach((line, idx) => {
+      const neighbor = [lines[idx - 1] || '', line, lines[idx + 1] || ''].join(' ');
+      scoreSourceText(neighbor, 5);
+    });
+
+    if (scoredAmounts.length === 0) {
+      scoreSourceText(combinedSource, 0);
+    }
+
+    let amount = 0;
+    if (scoredAmounts.length > 0) {
+      scoredAmounts.sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        return b.value - a.value;
+      });
+      amount = scoredAmounts[0].value;
+    }
+
+    if (!amount || amount <= 0) {
+      const parsedFallback = parseVoiceCommand(combinedSource);
+      amount = parsedFallback.amount;
     }
 
     if (!amount || amount <= 0) {
@@ -900,30 +979,42 @@
       amount = manualAmt > 0 ? manualAmt : 10;
     }
 
-    let description = parsedBase.description;
-    if (
-      !description ||
-      description === 'Compra por voz' ||
-      description === 'Entrada por voz' ||
-      description === 'Investimento por voz'
-    ) {
-      description = cleanFileName
-        ? cleanFileName.charAt(0).toUpperCase() + cleanFileName.slice(1)
-        : 'Comprovante escaneado';
-    }
+    let description = '';
+    const merchantLine = lines.find(
+      (line) =>
+        line.length >= 3 &&
+        line.length <= 45 &&
+        !/\b(comprovante|recibo|cupom|fiscal|cnpj|cpf|data|hora|total|subtotal|parcela|pagamento|pix|credito|debito|r\$)\b/i.test(
+          line
+        ) &&
+        !/^\d+[.,]?\d*$/.test(line.trim())
+    );
 
-    const totalInstallments = Math.max(1, Number(parsedBase.totalInstallments) || 1);
-    const type = parsedBase.type || 'expense';
-    const date = todayISO();
-    const category = 'Outros';
+    if (merchantLine) {
+      description = merchantLine.replace(/\s+/g, ' ').trim();
+    } else {
+      const parsedDesc = parseVoiceCommand(cleanFileName).description;
+      if (
+        parsedDesc &&
+        parsedDesc !== 'Compra por voz' &&
+        parsedDesc !== 'Entrada por voz' &&
+        parsedDesc !== 'Investimento por voz'
+      ) {
+        description = parsedDesc;
+      } else {
+        description = cleanFileName
+          ? cleanFileName.charAt(0).toUpperCase() + cleanFileName.slice(1)
+          : 'Comprovante escaneado';
+      }
+    }
 
     return {
       description,
       amount,
       type,
       totalInstallments,
-      date,
-      category
+      date: todayISO(),
+      category: 'Outros'
     };
   }
 
@@ -948,10 +1039,10 @@
 
     if (isImage && window.Tesseract && typeof window.Tesseract.recognize === 'function') {
       try {
-        notifyUser(`Lendo texto da imagem "${file.name}"...`);
+        notifyUser(`Escaneando imagem "${file.name}"...`);
         const ocrPromise = window.Tesseract.recognize(file, 'por');
         const timeoutPromise = new Promise((resolve) => {
-          setTimeout(() => resolve({ data: { text: '' } }), 12000);
+          setTimeout(() => resolve({ data: { text: '' } }), 15000);
         });
         const ocrResult = await Promise.race([ocrPromise, timeoutPromise]);
         return String(ocrResult?.data?.text || '').trim();
@@ -1169,6 +1260,8 @@
     const { scanReceiptBtn, fileInput } = getScanControls();
     if (scanReceiptBtn && !scanReceiptBtn.dataset.scanBound) {
       scanReceiptBtn.dataset.scanBound = '1';
+      const originalBtnLabel = scanReceiptBtn.textContent;
+
       scanReceiptBtn.addEventListener('click', async (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1188,7 +1281,8 @@
         }
 
         scanReceiptBtn.disabled = true;
-        notifyUser(`Escaneando "${file.name}" e enviando lançamento...`);
+        scanReceiptBtn.textContent = 'Escaneando...';
+        notifyUser(`Escaneando "${file.name}"...`);
 
         try {
           const rawText = await readReceiptFileText(file);
@@ -1221,6 +1315,7 @@
           notifyUser(`Falha ao subir comprovante: ${err?.message || 'erro inesperado'}.`);
         } finally {
           scanReceiptBtn.disabled = false;
+          scanReceiptBtn.textContent = originalBtnLabel || 'Escanear';
         }
       });
     } else if (!scanReceiptBtn) {

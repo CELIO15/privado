@@ -133,8 +133,12 @@
   }
 
   function isLikelyYearOrDateFragment(val) {
-    if (!Number.isFinite(val)) return false;
-    if (Number.isInteger(val) && val >= 1900 && val <= 2099) return true;
+    const num = Number(val);
+    if (!Number.isFinite(num)) return false;
+    const rounded = Math.round(num);
+    if (Math.abs(num - rounded) < 0.0001 && rounded >= 1900 && rounded <= 2099) {
+      return true;
+    }
     return false;
   }
 
@@ -706,7 +710,7 @@
       .replace(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b/g, ' ')
       .replace(/\b(?:operação|operacao|aut|nsu|aid|série|serie|protocolo|chave(?:\s+de\s+acesso)?|nfc-?e|nf-?e)\s*#?\s*[:\-]?\s*[a-z0-9\s.-]{6,}/gi, ' ')
       .replace(/(?:\d[\s.-]*){8,}/g, ' ')
-      .replace(/\b(?:19|20)\d{2}\b/gi, ' ');
+      .replace(/(?:^|[^\d,])(?:19|20)[.\s]?\d{2}(?=$|[^\d,])/g, ' ');
   }
 
   function extractPaidValueFromReceiptText(text) {
@@ -721,6 +725,7 @@
       'CHAVE DE ACESSO',
       'PROTOCOLO',
       'CNPJ',
+      'CPF',
       'LEI FEDERAL',
       'TRIBUTOS',
       'NSU',
@@ -734,7 +739,21 @@
       'HTTP',
       'WWW.',
       'DATA DE AUTORIZA',
-      'CONSUMIDOR'
+      'CONSUMIDOR',
+      'EMISSÃO',
+      'EMISSAO',
+      'VENCIMENTO'
+    ];
+
+    const termosPrioritarios = [
+      'VALOR PAGO',
+      'VALOR TOTAL',
+      'TOTAL A PAGAR',
+      'TOTAL GERAL',
+      'TOTAL',
+      'VALOR DA COMPRA',
+      'VALOR DO PIX',
+      'PIX'
     ];
 
     const temTermoIgnorado = (linha) => {
@@ -742,38 +761,56 @@
       return termosIgnorar.some((termo) => upper.includes(termo));
     };
 
-    const pegarValorDecimalNaLinha = (linha) => {
-      if (!linha || temTermoIgnorado(linha)) return null;
+    const extrairValoresDaLinha = (linha) => {
+      if (!linha || temTermoIgnorado(linha)) return [];
 
-      const semDataHora = linha
-        .replace(/\b\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}\b/g, ' ')
-        .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ')
-        .replace(/(?:\d[\s.-]*){8,}/g, ' ');
-
+      const limpa = stripDatesHoursAndIdsFromText(linha);
       const regex =
-        /R\$\s*(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:,\d{1,2}))|(\d{1,3}(?:[.\s]\d{3})+,\d{1,2}|\d+,\d{1,2})\b/gi;
+        /R\$\s*(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)|(\d{1,3}(?:[.\s]\d{3})+,\d{1,2}|\d+,\d{1,2})\b/gi;
 
-      for (const m of semDataHora.matchAll(regex)) {
+      const encontrados = [];
+      for (const m of limpa.matchAll(regex)) {
         const bruto = (m[1] || m[2] || '').replace(/\s+/g, '');
-        if (!bruto.includes(',')) continue;
-        const val = sanitizeReceiptAmount(parseCurrencyInput(bruto));
-        if (val !== null) return val;
+        const parsed = parseCurrencyInput(bruto);
+        const val = sanitizeReceiptAmount(parsed);
+        if (val !== null) {
+          encontrados.push({
+            val,
+            hasRS: /R\$/i.test(m[0]),
+            hasComma: bruto.includes(',')
+          });
+        }
       }
-
-      return null;
+      return encontrados;
     };
 
     for (let i = 0; i < linhas.length; i++) {
       const linha = linhas[i];
+      const upper = linha.toUpperCase();
       if (temTermoIgnorado(linha)) continue;
 
-      if (linha.toUpperCase().includes('VALOR PAGO')) {
-        const naMesma = pegarValorDecimalNaLinha(linha);
-        if (naMesma !== null) return naMesma;
+      const batePrioridade = termosPrioritarios.some((t) => upper.includes(t));
+      if (batePrioridade) {
+        const naMesma = extrairValoresDaLinha(linha);
+        if (naMesma.length > 0) {
+          naMesma.sort((a, b) => {
+            if (a.hasRS !== b.hasRS) return b.hasRS - a.hasRS;
+            if (a.hasComma !== b.hasComma) return b.hasComma - a.hasComma;
+            return b.val - a.val;
+          });
+          return naMesma[0].val;
+        }
 
         if (i + 1 < linhas.length) {
-          const naProxima = pegarValorDecimalNaLinha(linhas[i + 1]);
-          if (naProxima !== null) return naProxima;
+          const naProxima = extrairValoresDaLinha(linhas[i + 1]);
+          if (naProxima.length > 0) {
+            naProxima.sort((a, b) => {
+              if (a.hasRS !== b.hasRS) return b.hasRS - a.hasRS;
+              if (a.hasComma !== b.hasComma) return b.hasComma - a.hasComma;
+              return b.val - a.val;
+            });
+            return naProxima[0].val;
+          }
         }
       }
     }
@@ -784,12 +821,18 @@
   function extractMoneyTokensFromText(text) {
     const paidStrict = extractPaidValueFromReceiptText(text);
     if (paidStrict !== null) {
-      return [{ val: paidStrict, hasRS: true, raw: `R$ ${paidStrict.toFixed(2).replace('.', ',')}` }];
+      return [
+        {
+          val: paidStrict,
+          hasRS: true,
+          raw: `R$ ${paidStrict.toFixed(2).replace('.', ',')}`
+        }
+      ];
     }
 
     const cleaned = stripDatesHoursAndIdsFromText(text);
     const regex =
-      /R\$\s*(\d{1,3}(?:[.\s]\d{3})*(?:,\d{2})|\d+(?:[.,]\d{2})?)|(\d{1,3}(?:[.\s]\d{3})+,\d{2}|\d+,\d{2})\b/gi;
+      /R\$\s*(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)|(\d{1,3}(?:[.\s]\d{3})+,\d{1,2}|\d+,\d{1,2})\b/gi;
     const items = [];
     for (const m of cleaned.matchAll(regex)) {
       const hasRS = /R\$/i.test(m[0]);
@@ -800,7 +843,9 @@
       }
     }
     return items;
-  }function pickBestAmountFromOCRText(text, installments) {
+  }
+
+  function pickBestAmountFromOCRText(text, installments) {
     const paidStrict = extractPaidValueFromReceiptText(text);
     if (paidStrict !== null) {
       return paidStrict;
@@ -812,9 +857,9 @@
       .filter(Boolean);
 
     const ignoreLineRegex =
-      /\b(chave\s*(?:de\s*)?acesso|protocolo|cnpj|cpf|lei\s*federal|tributos|nsu|nfc-?e|nf-?e|s[ée]rie|operadora|caixa|consulta|http|www\.|data\s*de\s*autoriza)\b/i;
+      /\b(chave\s*(?:de\s*)?acesso|protocolo|cnpj|cpf|lei\s*federal|tributos|nsu|nfc-?e|nf-?e|s[ée]rie|operadora|caixa|consulta|http|www\.|data\s*de\s*autoriza|emiss[aã]o|vencimento)\b/i;
     const totalKeywords =
-      /\b(total|você\s*cobrou|voce\s*cobrou|valor\s*(?:da\s*)?(?:compra|pago|final|liquido|líquido)|a\s*pagar|aprovado)\b/i;
+      /\b(total|você\s*cobrou|voce\s*cobrou|valor\s*(?:da\s*)?(?:compra|pago|final|liquido|líquido)|a\s*pagar|aprovado|pix)\b/i;
     const installmentLineRegex = /\(\s*\d{1,2}\s*[x×]|\b\d{1,2}\s*[x×]\s*R?\$|\bparcela/i;
 
     const priorityAmounts = [];
@@ -942,12 +987,12 @@
                   },
                   {
                     text:
-                      'Analise estritamente este comprovante/cupom fiscal e extraia o VALOR PAGO / VALOR TOTAL da compra.\n' +
-                      'REGRAS OBRIGATÓRIAS:\n' +
-                      '1. "amount": valor monetário REAL pago pelo cliente (ex.: para "VALOR PAGO R$ 9,85", o amount é 9.85; para "Total: R$ 4.378,00", o amount é 4378.00). NUNCA retorne chave de acesso (44 dígitos), CNPJ, CPF, protocolo, NSU, número de NFC-e, data, hora, ano (como 2026) ou lei federal.\n' +
-                      '2. "installments": número inteiro de parcelas (ex.: 10 para 10x; 1 para à vista).\n' +
-                      '3. "description": nome curto do estabelecimento ou maquininha (ex.: "Mercado Pago").\n' +
-                      'Responda apenas com JSON válido.'
+                      'Extraia os dados financeiros deste comprovante ou nota/requisição.\n' +
+                      'Regras:\n' +
+                      '- "amount": valor monetário final/total da operação como número (ex.: 4378.00 ou 9.85). Nunca use datas, horários, anos de calendário, CPF, CNPJ, chave de acesso, protocolo ou NSU.\n' +
+                      '- "installments": quantidade de parcelas (1 se à vista).\n' +
+                      '- "description": nome curto do estabelecimento, emissor ou meio de pagamento.\n' +
+                      'Responda apenas em JSON válido.'
                   }
                 ]
               }

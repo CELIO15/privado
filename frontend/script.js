@@ -3,8 +3,8 @@
 
   const STORAGE_KEY = 'meu_financeiro_state_v1';
   const GEMINI_KEY_STORAGE = 'meu_financeiro_gemini_key_v1';
-  const MAX_IMAGE_DIMENSION = 1024;
-  const JPEG_QUALITY = 0.72;
+  const MAX_IMAGE_SIDE = 960;
+  const JPEG_QUALITY = 0.68;
 
   const defaultState = {
     session: null,
@@ -31,7 +31,6 @@
   let isProcessingReceipt = false;
   let lastReceiptSignature = '';
   let lastReceiptTimestamp = 0;
-  let ocrWorkerPromise = null;
 
   function getGeminiApiKey() {
     if (
@@ -149,7 +148,6 @@
     const num = Number(val);
     if (!Number.isFinite(num) || num <= 0) return null;
     if (isLikelyYearOrDateFragment(num)) return null;
-    // Bloqueia leituras absurdas causadas por chaves/protocolos/códigos longos
     if (num >= 1000000) return null;
     return Number(num.toFixed(2));
   }
@@ -623,70 +621,73 @@
     return created;
   }
 
-  function optimizeImageForUpload(file, maxDim = MAX_IMAGE_DIMENSION, quality = JPEG_QUALITY) {
+  function shrinkImageLeve(file) {
     return new Promise((resolve) => {
-      if (!file || typeof Image === 'undefined') {
-        resolve({ blob: file, mimeType: (file && file.type) || 'image/jpeg' });
+      if (!file || !file.type || !file.type.startsWith('image/')) {
+        resolve({ blob: file, mimeType: (file && file.type) || 'application/octet-stream' });
         return;
       }
 
-      const img = new Image();
+      if (file.size <= 350 * 1024 && typeof createImageBitmap !== 'function') {
+        resolve({ blob: file, mimeType: file.type });
+        return;
+      }
+
       const url = URL.createObjectURL(file);
+      const img = new Image();
 
       img.onload = () => {
         try {
-          const origW = img.naturalWidth || img.width || 0;
-          const origH = img.naturalHeight || img.height || 0;
-          if (!origW || !origH) {
+          const w = img.naturalWidth || img.width || 0;
+          const h = img.naturalHeight || img.height || 0;
+          if (!w || !h) {
             URL.revokeObjectURL(url);
-            resolve({ blob: file, mimeType: file.type || 'image/jpeg' });
+            resolve({ blob: file, mimeType: file.type });
             return;
           }
 
-          const longestSide = Math.max(origW, origH);
-          const scale = longestSide > maxDim ? maxDim / longestSide : 1;
-          const targetW = Math.max(1, Math.round(origW * scale));
-          const targetH = Math.max(1, Math.round(origH * scale));
+          const maxSide = Math.max(w, h);
+          const ratio = maxSide > MAX_IMAGE_SIDE ? MAX_IMAGE_SIDE / maxSide : 1;
+          const outW = Math.max(1, Math.round(w * ratio));
+          const outH = Math.max(1, Math.round(h * ratio));
 
           const canvas = document.createElement('canvas');
-          canvas.width = targetW;
-          canvas.height = targetH;
+          canvas.width = outW;
+          canvas.height = outH;
           const ctx = canvas.getContext('2d', { alpha: false });
           if (!ctx) {
             URL.revokeObjectURL(url);
-            resolve({ blob: file, mimeType: file.type || 'image/jpeg' });
+            resolve({ blob: file, mimeType: file.type });
             return;
           }
 
           ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, targetW, targetH);
-          ctx.drawImage(img, 0, 0, targetW, targetH);
+          ctx.fillRect(0, 0, outW, outH);
+          ctx.drawImage(img, 0, 0, outW, outH);
 
           canvas.toBlob(
             (blob) => {
               URL.revokeObjectURL(url);
               canvas.width = 0;
               canvas.height = 0;
-              if (blob && blob.size > 0 && blob.size < file.size) {
-                resolve({ blob, mimeType: 'image/jpeg' });
-              } else if (blob && blob.size > 0) {
+              if (blob && blob.size > 0) {
                 resolve({ blob, mimeType: 'image/jpeg' });
               } else {
-                resolve({ blob: file, mimeType: file.type || 'image/jpeg' });
+                resolve({ blob: file, mimeType: file.type });
               }
             },
             'image/jpeg',
-            quality
+            JPEG_QUALITY
           );
         } catch (_) {
           URL.revokeObjectURL(url);
-          resolve({ blob: file, mimeType: file.type || 'image/jpeg' });
+          resolve({ blob: file, mimeType: file.type });
         }
       };
 
       img.onerror = () => {
         URL.revokeObjectURL(url);
-        resolve({ blob: file, mimeType: file.type || 'image/jpeg' });
+        resolve({ blob: file, mimeType: file.type });
       };
 
       img.src = url;
@@ -950,22 +951,7 @@
     return 0;
   }
 
-  async function getReusableOCRWorker() {
-    if (typeof Tesseract === 'undefined') return null;
-    if (!ocrWorkerPromise) {
-      ocrWorkerPromise = (async () => {
-        const worker = await Tesseract.createWorker('por');
-        await worker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.AUTO });
-        return worker;
-      })().catch((err) => {
-        ocrWorkerPromise = null;
-        throw err;
-      });
-    }
-    return await ocrWorkerPromise;
-  }
-
-  async function extractReceiptWithOCR(optimizedSource) {
+  async function extractReceiptWithOCR(sourceBlob) {
     if (typeof Tesseract === 'undefined') {
       return {
         amount: 0,
@@ -976,66 +962,44 @@
       };
     }
 
-    try {
-      const worker = await getReusableOCRWorker();
-      if (!worker) {
-        return {
-          amount: 0,
-          installments: 1,
-          paymentMethod: 'cash',
-          description: 'Compra via Comprovante',
-          source: 'none'
-        };
-      }
+    const { data } = await Tesseract.recognize(sourceBlob, 'por');
+    const text = (data && data.text) || '';
+    const installments = detectInstallmentsFromText(text);
+    const amount = pickBestAmountFromOCRText(text, installments);
 
-      const { data } = await worker.recognize(optimizedSource);
-      const text = (data && data.text) || '';
-      console.log('[OCR Texto Bruto Limpo]:', text);
-
-      const installments = detectInstallmentsFromText(text);
-      const amount = pickBestAmountFromOCRText(text, installments);
-
-      let description = 'Compra via Comprovante';
-      if (/mercado\s*pago/i.test(text)) {
-        description = 'Mercado Pago';
-      }
-
-      return {
-        amount,
-        installments,
-        paymentMethod: installments > 1 ? 'installment' : 'cash',
-        description,
-        source: 'ocr'
-      };
-    } catch (ocrErr) {
-      console.warn('Falha no OCR local:', ocrErr);
-      ocrWorkerPromise = null;
-      return {
-        amount: 0,
-        installments: 1,
-        paymentMethod: 'cash',
-        description: 'Compra via Comprovante',
-        source: 'ocr'
-      };
+    let description = 'Compra via Comprovante';
+    if (/mercado\s*pago/i.test(text)) {
+      description = 'Mercado Pago';
     }
+
+    return {
+      amount,
+      installments,
+      paymentMethod: installments > 1 ? 'installment' : 'cash',
+      description,
+      source: 'ocr'
+    };
   }
 
   async function extractReceiptWithAI(file) {
-    const { blob: optimizedBlob, mimeType } = await optimizeImageForUpload(file);
+    const { blob: lightBlob, mimeType } = await shrinkImageLeve(file);
     const apiKey = getGeminiApiKey();
 
     if (!apiKey) {
-      return await extractReceiptWithOCR(optimizedBlob);
+      return await extractReceiptWithOCR(lightBlob);
     }
 
     try {
-      const base64Data = await blobToBase64(optimizedBlob);
+      const base64Data = await blobToBase64(lightBlob);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 20000);
 
       const response = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             contents: [
               {
@@ -1075,6 +1039,8 @@
         }
       );
 
+      clearTimeout(timeoutId);
+
       if (!response.ok) {
         throw new Error(`Falha na API Gemini (${response.status})`);
       }
@@ -1094,11 +1060,10 @@
         typeof parsed.amount === 'string' ? parseCurrencyInput(parsed.amount) : Number(parsed.amount);
       const amount = sanitizeReceiptAmount(rawAmount) ?? 0;
       const installments = Math.max(1, Math.min(120, parseInt(parsed.installments, 10) || 1));
-      const description =
-        String(parsed.description || '').trim() || 'Compra via Comprovante';
+      const description = String(parsed.description || '').trim() || 'Compra via Comprovante';
 
       if (amount <= 0) {
-        return await extractReceiptWithOCR(optimizedBlob);
+        return await extractReceiptWithOCR(lightBlob);
       }
 
       return {
@@ -1109,8 +1074,8 @@
         source: 'ai'
       };
     } catch (aiErr) {
-      console.warn('Falha na IA, usando fallback OCR leve:', aiErr);
-      return await extractReceiptWithOCR(optimizedBlob);
+      console.warn('Falha ou demora na IA, usando fallback OCR:', aiErr);
+      return await extractReceiptWithOCR(lightBlob);
     }
   }
 
@@ -1143,13 +1108,12 @@
   async function handleReceiptFile(file) {
     if (!file || isProcessingReceipt) return;
     isProcessingReceipt = true;
-    notifyUser('Lendo valor total e parcelamento do comprovante...');
+    notifyUser('Lendo comprovante...');
 
     try {
       const parsed = await extractReceiptWithAI(file);
-      console.log('Dados extraídos do comprovante:', parsed);
-
       const safeAmount = sanitizeReceiptAmount(parsed && parsed.amount);
+
       if (safeAmount === null || safeAmount <= 0) {
         notifyUser(
           'Não foi possível identificar o valor total no comprovante. Preencha o valor manualmente no formulário.'
@@ -1214,7 +1178,7 @@
     const fileInput =
       document.getElementById('receipt-file-input') ||
       document.getElementById('scan-receipt-input') ||
-      document.querySelector('input[type="file"][accept*="image"]');
+      document.querySelector('input[type="file"]');
 
     const scanBtn =
       document.getElementById('scan-receipt-btn') ||
@@ -1222,21 +1186,19 @@
       document.querySelector('[data-action="scan-receipt"]');
 
     if (scanBtn && fileInput) {
-      scanBtn.addEventListener('click', (e) => {
-        e.preventDefault();
+      scanBtn.addEventListener('click', () => {
         if (isProcessingReceipt) return;
-        fileInput.value = '';
         fileInput.click();
       });
     }
 
     if (fileInput) {
       fileInput.addEventListener('change', async (e) => {
-        const file = e.target.files && e.target.files[0];
-        e.target.value = '';
-        if (file) {
-          await handleReceiptFile(file);
-        }
+        const inputEl = e.target;
+        const file = inputEl && inputEl.files && inputEl.files[0];
+        if (!file) return;
+        await handleReceiptFile(file);
+        inputEl.value = '';
       });
     }
   }

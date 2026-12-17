@@ -1077,11 +1077,6 @@
     if (installmentsInput) {
       installmentsInput.value = String(parsed.installments || 1);
     }
-
-    if (amountInput) {
-      amountInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      amountInput.focus();
-    }
   }
 
   async function handleReceiptFile(file) {
@@ -1103,13 +1098,48 @@
 
       populateTransactionFormFromReceipt({ ...parsed, amount: safeAmount });
 
+      const catEl = document.getElementById('category');
+      const dateEl = document.getElementById('date');
+      const typeEl = document.getElementById('type');
+      const descEl = document.getElementById('description');
+      const instEl = document.getElementById('installments');
+
+      const finalDescription =
+        (descEl && descEl.value && descEl.value.trim()) ||
+        parsed.description ||
+        'Compra via Comprovante';
+      const finalCategory = (catEl && catEl.value) || 'Outros';
+      const finalDate = (dateEl && dateEl.value) || todayISO();
+      const finalType = (typeEl && typeEl.value) || 'expense';
+      const finalInstallments = Math.max(
+        1,
+        parseInt((instEl && instEl.value) || parsed.installments || 1, 10) || 1
+      );
+
+      const created = addTransaction({
+        description: finalDescription,
+        amount: safeAmount,
+        type: finalType,
+        category: finalCategory,
+        date: finalDate,
+        totalInstallments: finalInstallments,
+        isPaid: true
+      });
+
+      if (!created.length) {
+        notifyUser(
+          `Lançamento duplicado ignorado para ${finalDescription} (${formatBRL(safeAmount)}).`
+        );
+        return;
+      }
+
       const instInfo =
-        parsed.installments > 1
-          ? ` em ${parsed.installments}x (total de ${formatBRL(safeAmount)})`
+        finalInstallments > 1
+          ? ` em ${finalInstallments}x (total de ${formatBRL(safeAmount)})`
           : ` à vista (${formatBRL(safeAmount)})`;
 
       notifyUser(
-        `Comprovante lido (${parsed.source.toUpperCase()}): ${parsed.description}${instInfo}. Confira e clique em "Adicionar Lançamento".`
+        `Comprovante lido (${parsed.source.toUpperCase()}): ${finalDescription}${instInfo}. Lançamento adicionado automaticamente.`
       );
     } catch (err) {
       console.error('Erro ao processar comprovante:', err);

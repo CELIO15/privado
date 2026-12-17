@@ -247,7 +247,7 @@
           </form>
 
           <div class="receipt-scanner-box">
-            <label for="receipt-file-input" style="font-size: 0.85rem; color: var(--text-secondary);">Leitura de comprovante (em breve)</label>
+            <label for="receipt-file-input" style="font-size: 0.85rem; color: var(--text-secondary);">Leitura de comprovante (IA + OCR)</label>
             <input id="receipt-file-input" type="file" accept="image/*,application/pdf" />
             <button type="button" id="scan-receipt-btn" class="scan-receipt-btn">Escanear Comprovante</button>
           </div>
@@ -418,6 +418,12 @@
     </main>
   </div>
 
+  <!-- Fallback OCR local via Tesseract.js -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script>
+    // Opcional para testes locais; em produção, prefira proteger a chave via backend
+    window.GEMINI_API_KEY = window.GEMINI_API_KEY || '';
+  </script>
   <script src="script.js?v=1.0.2"></script>
 </body>
 </html>

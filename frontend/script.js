@@ -1,4 +1,6 @@
 (function () {
+  console.log('[Meu Financeiro] script.js carregado com sucesso.');
+
   const STORAGE_KEYS = {
     session: 'mf_session_v1',
     transactions: 'mf_transactions_v1',

@@ -1,12 +1,16 @@
 (function () {
   console.log('[Meu Financeiro] script.js carregado com sucesso.');
 
+  const VOICE_PROMPT_MESSAGE = 'Toque no microfone e lance por voz';
+  const DEFAULT_MONTHLY_LIMIT = 3000;
+
   const STORAGE_KEYS = {
     session: 'mf_session_v1',
     transactions: 'mf_transactions_v1',
     goals: 'mf_goals_v1',
     subscription: 'mf_subscription_v1',
-    hideBalance: 'mf_hide_balance_v1'
+    hideBalance: 'mf_hide_balance_v1',
+    monthlyLimit: 'mf_monthly_limit_v1'
   };
 
   const memoryStorage = new Map();
@@ -17,6 +21,7 @@
     goals: [],
     subscription: null,
     hideBalance: false,
+    monthlyLimit: DEFAULT_MONTHLY_LIMIT,
     activeSection: 'dashboard-section',
     filterStartDate: '',
     filterEndDate: '',
@@ -120,6 +125,41 @@
     return `${targetYear}-${mm}-${dd}`;
   }
 
+  function getEffectiveMonthlyLimit() {
+    const customLimit = Number(state.monthlyLimit);
+    if (Number.isFinite(customLimit) && customLimit > 0) {
+      return customLimit;
+    }
+    const monthlyGoal = state.goals.find((g) => Number(g.target) > 0);
+    if (monthlyGoal && Number(monthlyGoal.target) > 0) {
+      return Number(monthlyGoal.target);
+    }
+    return DEFAULT_MONTHLY_LIMIT;
+  }
+
+  function setMonthlyLimitValue(newLimit) {
+    const parsed = parseCurrencyInput(newLimit);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return false;
+    }
+    state.monthlyLimit = parsed;
+    saveState();
+    renderDashboard();
+    return true;
+  }
+
+  function promptEditMonthlyLimit() {
+    const currentLimit = getEffectiveMonthlyLimit();
+    const typed = window.prompt(
+      'Informe o valor do seu limite/receita mensal (ex.: 1500, 3000, 5000, 10000):',
+      String(currentLimit)
+    );
+    if (typed === null) return;
+    if (!setMonthlyLimitValue(typed)) {
+      alert('Informe um valor maior que zero.');
+    }
+  }
+
   function loadState() {
     try {
       const rawSession = safeStorageGet(STORAGE_KEYS.session);
@@ -127,6 +167,7 @@
       const rawGoals = safeStorageGet(STORAGE_KEYS.goals);
       const rawSub = safeStorageGet(STORAGE_KEYS.subscription);
       const rawHide = safeStorageGet(STORAGE_KEYS.hideBalance);
+      const rawLimit = safeStorageGet(STORAGE_KEYS.monthlyLimit);
 
       state.session = rawSession ? JSON.parse(rawSession) : null;
       state.transactions = rawTx ? JSON.parse(rawTx) : [];
@@ -134,12 +175,26 @@
       state.subscription = rawSub ? JSON.parse(rawSub) : null;
       state.hideBalance = rawHide === 'true';
 
+      const parsedLimit = rawLimit !== null ? Number(rawLimit) : NaN;
+      if (Number.isFinite(parsedLimit) && parsedLimit > 0) {
+        state.monthlyLimit = parsedLimit;
+      } else {
+        const monthlyGoal = Array.isArray(state.goals)
+          ? state.goals.find((g) => Number(g.target) > 0)
+          : null;
+        state.monthlyLimit =
+          monthlyGoal && Number(monthlyGoal.target) > 0
+            ? Number(monthlyGoal.target)
+            : DEFAULT_MONTHLY_LIMIT;
+      }
+
       if (!Array.isArray(state.transactions)) state.transactions = [];
       if (!Array.isArray(state.goals)) state.goals = [];
     } catch (err) {
       console.error('Erro ao carregar dados locais:', err);
       state.transactions = [];
       state.goals = [];
+      state.monthlyLimit = DEFAULT_MONTHLY_LIMIT;
     }
   }
 
@@ -158,6 +213,7 @@
         safeStorageRemove(STORAGE_KEYS.subscription);
       }
       safeStorageSet(STORAGE_KEYS.hideBalance, String(state.hideBalance));
+      safeStorageSet(STORAGE_KEYS.monthlyLimit, String(getEffectiveMonthlyLimit()));
     } catch (err) {
       console.error('Erro ao salvar dados locais:', err);
     }
@@ -169,6 +225,10 @@
       statusEl.textContent = message;
     }
     console.log('[Meu Financeiro]:', message);
+  }
+
+  function resetVoicePrompt() {
+    notifyUser(VOICE_PROMPT_MESSAGE);
   }
 
   function showSection(sectionId) {
@@ -230,6 +290,41 @@
     return { balance, income, expense, investment };
   }
 
+  function ensureMonthlyLimitEditableUI(labelEl, msgEl) {
+    const targets = [labelEl, msgEl].filter(Boolean);
+    targets.forEach((el) => {
+      if (!el.dataset.limitEditBound) {
+        el.dataset.limitEditBound = '1';
+        el.style.cursor = 'pointer';
+        el.title = 'Clique para editar o limite mensal';
+        el.addEventListener('click', () => {
+          promptEditMonthlyLimit();
+        });
+      }
+    });
+
+    const hostContainer = (labelEl && labelEl.parentElement) || (msgEl && msgEl.parentElement);
+    if (hostContainer && !hostContainer.querySelector('[data-action="edit-monthly-limit"]')) {
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.dataset.action = 'edit-monthly-limit';
+      editBtn.textContent = 'Editar limite';
+      editBtn.title = 'Definir seu limite/receita mensal';
+      editBtn.style.cssText =
+        'margin-left: 8px; padding: 2px 8px; font-size: 0.75rem; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2); background: rgba(59,130,246,0.18); color: inherit; cursor: pointer;';
+      editBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        promptEditMonthlyLimit();
+      });
+      if (labelEl && labelEl.parentElement === hostContainer) {
+        labelEl.insertAdjacentElement('afterend', editBtn);
+      } else {
+        hostContainer.appendChild(editBtn);
+      }
+    }
+  }
+
   function renderDashboard() {
     const { balance, income, expense, investment } = computeSummary();
 
@@ -243,18 +338,19 @@
     if (expenseEl) expenseEl.textContent = state.hideBalance ? '••••••' : formatBRL(expense);
     if (investmentEl) investmentEl.textContent = state.hideBalance ? '••••••' : formatBRL(investment);
 
-    const monthlyGoal = state.goals.find((g) => Number(g.target) > 0);
-    const limit = monthlyGoal ? Number(monthlyGoal.target) : 3000;
+    const limit = getEffectiveMonthlyLimit();
     const pct = limit > 0 ? Math.min(100, Math.round((expense / limit) * 100)) : 0;
 
     const labelEl = document.getElementById('monthly-consumption-label');
     const barEl = document.getElementById('monthly-consumption-bar');
     const msgEl = document.getElementById('monthly-alert-message');
 
+    ensureMonthlyLimitEditableUI(labelEl, msgEl);
+
     if (labelEl) labelEl.textContent = `${pct}% do limite (${formatBRL(limit)})`;
     if (barEl) barEl.style.width = `${pct}%`;
     if (msgEl) {
-      msgEl.textContent = `Saídas atuais: ${formatBRL(expense)} de ${formatBRL(limit)} de referência mensal.`;
+      msgEl.textContent = `Saídas atuais: ${formatBRL(expense)} de ${formatBRL(limit)} de referência mensal (clique para editar).`;
     }
 
     renderBalanceChart();
@@ -842,10 +938,6 @@
     if (catInput && !catInput.value) catInput.value = parsed.category;
     if (instInput) instInput.value = String(parsed.totalInstallments);
 
-    notifyUser(
-      `Lançando automaticamente: ${parsed.description} · ${formatBRL(parsed.amount)}${parsed.totalInstallments > 1 ? ` (${parsed.totalInstallments}x)` : ''}...`
-    );
-
     addTransaction(parsed);
 
     if (txForm) {
@@ -853,9 +945,7 @@
       if (dateInput) dateInput.value = todayISO();
     }
 
-    notifyUser(
-      `Lançamento "${parsed.description}" (${formatBRL(parsed.amount)}${parsed.totalInstallments > 1 ? ` em ${parsed.totalInstallments}x` : ''}) salvo e atualizado!`
-    );
+    resetVoicePrompt();
   }
 
   function renderAll() {
@@ -898,7 +988,7 @@
         state.session = null;
         saveState();
         showSection('dashboard-section');
-        notifyUser('Sessão encerrada.');
+        resetVoicePrompt();
       });
     }
 
@@ -960,7 +1050,7 @@
         addTransaction({ description, amount, date, type, category, totalInstallments });
         txForm.reset();
         if (dateInput) dateInput.value = todayISO();
-        notifyUser(`Lançamento "${description}" adicionado.`);
+        resetVoicePrompt();
       });
     } else {
       console.warn('[Meu Financeiro] Formulário #transaction-form não encontrado.');
@@ -999,6 +1089,7 @@
           title,
           target
         });
+        state.monthlyLimit = target;
         saveState();
         renderGoals();
         renderDashboard();
@@ -1159,7 +1250,7 @@
         processedForCurrentSession = true;
         applyVoiceTransaction(spoken);
       } else {
-        notifyUser('Microfone pronto.');
+        resetVoicePrompt();
       }
     };
 
@@ -1195,9 +1286,9 @@
       if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
         notifyUser('Permissão do microfone negada. Libere o acesso nas configurações do navegador.');
       } else if (event.error === 'no-speech') {
-        notifyUser('Nenhuma fala detectada. Tente novamente.');
+        resetVoicePrompt();
       } else {
-        notifyUser('Erro ao capturar áudio. Tente novamente.');
+        resetVoicePrompt();
       }
     };
 
@@ -1220,7 +1311,7 @@
         } catch (err) {
           console.error('[Meu Financeiro] Falha ao iniciar reconhecimento:', err);
           setRecordingUI(false);
-          notifyUser('Não foi possível iniciar o microfone.');
+          resetVoicePrompt();
         }
       }
     });
@@ -1237,6 +1328,7 @@
       bindEvents();
       setupVoice();
       renderAll();
+      resetVoicePrompt();
       showSection(state.activeSection || 'dashboard-section');
       toggleHideBalanceVisual();
     } catch (err) {

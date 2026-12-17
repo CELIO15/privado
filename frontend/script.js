@@ -56,26 +56,35 @@
       .replace(/'/g, '&#39;');
   }
 
-  function parseCurrencyInput(rawValue) {
-    if (typeof rawValue === 'number') {
-      return Number.isFinite(rawValue) ? rawValue : 0;
-    }
-    const cleaned = String(rawValue ?? '')
-      .trim()
-      .replace(/\s+/g, '')
-      .replace('R$', '')
-      .replace(/\.(?=\d{3}(?:,|$))/g, '')
-      .replace(',', '.');
-    const parsed = Number(cleaned);
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-
   function formatBRL(value) {
     const num = Number(value) || 0;
     return num.toLocaleString('pt-BR', {
       style: 'currency',
       currency: 'BRL'
     });
+  }
+
+  function parseCurrencyInput(rawValue) {
+    if (typeof rawValue === 'number') {
+      return Number.isFinite(rawValue) ? rawValue : 0;
+    }
+    if (!rawValue) return 0;
+
+    let cleaned = String(rawValue)
+      .replace(/R\$/gi, '')
+      .replace(/\s+/g, '')
+      .trim();
+
+    if (!cleaned) return 0;
+
+    if (cleaned.includes(',') && cleaned.includes('.')) {
+      cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+    } else if (cleaned.includes(',')) {
+      cleaned = cleaned.replace(',', '.');
+    }
+
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : 0;
   }
 
   function formatDateBR(isoDate) {
@@ -165,15 +174,12 @@
   function showSection(sectionId) {
     if (!sectionId) return;
     state.activeSection = sectionId;
-
     const sections = document.querySelectorAll('.app-section');
     sections.forEach((sec) => {
       const isTarget = sec.id === sectionId;
       sec.classList.toggle('active', isTarget);
       sec.classList.toggle('hidden', !isTarget);
-      sec.style.display = isTarget
-        ? (sec.id === 'dashboard-section' ? 'flex' : 'block')
-        : 'none';
+      sec.style.display = isTarget ? (sec.id === 'dashboard-section' ? 'flex' : 'block') : 'none';
     });
 
     const navItems = document.querySelectorAll('.nav-item[data-section]');
@@ -189,8 +195,6 @@
       renderGoals();
     } else if (sectionId === 'plans-section') {
       renderSubscriptionBanner();
-    } else if (sectionId === 'dashboard-section') {
-      renderDashboard();
     }
   }
 
@@ -215,7 +219,8 @@
     let investment = 0;
 
     for (const tx of state.transactions) {
-      const amount = parseCurrencyInput(tx.amount);
+      if (tx.type === 'expense' && tx.isPaid) continue;
+      const amount = Number(tx.amount) || 0;
       if (tx.type === 'income') income += amount;
       else if (tx.type === 'investment') investment += amount;
       else expense += amount;
@@ -238,8 +243,8 @@
     if (expenseEl) expenseEl.textContent = state.hideBalance ? '••••••' : formatBRL(expense);
     if (investmentEl) investmentEl.textContent = state.hideBalance ? '••••••' : formatBRL(investment);
 
-    const monthlyGoal = state.goals.find((g) => parseCurrencyInput(g.target) > 0);
-    const limit = monthlyGoal ? parseCurrencyInput(monthlyGoal.target) : 3000;
+    const monthlyGoal = state.goals.find((g) => Number(g.target) > 0);
+    const limit = monthlyGoal ? Number(monthlyGoal.target) : 3000;
     const pct = limit > 0 ? Math.min(100, Math.round((expense / limit) * 100)) : 0;
 
     const labelEl = document.getElementById('monthly-consumption-label');
@@ -273,15 +278,6 @@
     btn.textContent = state.hideBalance ? '🙈' : '👁️';
   }
 
-  function handleToggleHideBalance() {
-    state.hideBalance = !state.hideBalance;
-    saveState();
-    renderDashboard();
-    renderTransactions();
-    toggleHideBalanceVisual();
-    notifyUser(state.hideBalance ? 'Valores ocultados.' : 'Valores visíveis.');
-  }
-
   function renderBalanceChart() {
     const container = document.getElementById('balance-evolution-chart');
     if (!container) return;
@@ -296,7 +292,7 @@
     let running = 0;
     const points = sorted
       .map((tx) => {
-        const amt = parseCurrencyInput(tx.amount);
+        const amt = Number(tx.amount) || 0;
         if (tx.type === 'income') running += amt;
         else running -= amt;
         return { date: formatDateBR(tx.date), value: running };
@@ -404,7 +400,10 @@
   }
 
   function renderTransactions() {
-    const tbody = document.getElementById('transactions-tbody');
+    const tbody =
+      document.getElementById('transactions-tbody') ||
+      document.querySelector('#transactions-table tbody') ||
+      document.querySelector('table tbody');
     if (!tbody) return;
 
     const list = getFilteredTransactions();
@@ -443,6 +442,21 @@
         `;
       })
       .join('');
+
+    tbody.querySelectorAll('.delete-tx-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        deleteTransactionById(btn.dataset.id);
+      });
+    });
+  }
+
+  function payInstallmentById(id) {
+    const tx = state.transactions.find((item) => item.id === id);
+    if (!tx) return;
+    tx.isPaid = true;
+    tx.paidInstallments = Math.max(Number(tx.paidInstallments) || 0, Number(tx.installmentNumber) || 1);
+    saveState();
+    renderAll();
   }
 
   function renderInstallments() {
@@ -468,7 +482,7 @@
         const total = Number(tx.totalInstallments) || 1;
         const num = Number(tx.installmentNumber) || 1;
         const isPaid = Boolean(tx.isPaid) || (Number(tx.paidInstallments) || 0) >= num;
-        const installmentAmount = parseCurrencyInput(tx.amount);
+        const installmentAmount = Number(tx.amount) || 0;
         const dueAmount = isPaid ? 0 : installmentAmount;
 
         return `
@@ -498,17 +512,42 @@
                 >
                   ${isPaid ? 'Pago' : 'Pagar parcela'}
                 </button>
-                <button
-                  type="button"
-                  class="btn-secondary delete-installment-btn"
-                  data-id="${escapeHtml(tx.id)}"
-                  title="Excluir parcela"
-                  aria-label="Excluir parcela"
-                  style="padding: 6px 10px; font-size: 0.85rem; line-height: 1;"
-                >
-                  🗑️
-                </button>
               </div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    listEl.querySelectorAll('.pay-installment-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        payInstallmentById(btn.dataset.id);
+      });
+    });
+  }function renderGoals() {
+    const listEl = document.getElementById('goals-list');
+    if (!listEl) return;
+
+    if (!state.goals.length) {
+      listEl.innerHTML =
+        '<p style="color: var(--text-secondary); font-size: 0.9rem;">Nenhuma meta cadastrada ainda.</p>';
+      return;
+    }
+
+    const { expense } = computeSummary();
+
+    listEl.innerHTML = state.goals
+      .map((goal) => {
+        const target = Math.max(1, Number(goal.target) || 0);
+        const pct = Math.min(100, Math.round((expense / target) * 100));
+        return `
+          <div class="card" style="margin: 0 0 12px 0; padding: 14px 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 6px;">
+              <strong>${escapeHtml(goal.title)}</strong>
+              <span style="font-size: 0.85rem; color: var(--text-secondary);">${pct}% de ${formatBRL(target)}</span>
+            </div>
+            <div style="width: 100%; height: 8px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden;">
+              <div style="width: ${pct}%; height: 100%; background: #3b82f6;"></div>
             </div>
           </div>
         `;
@@ -516,38 +555,20 @@
       .join('');
   }
 
-  function renderGoals() {
-    const grid = document.getElementById('goals-list');
-    if (!grid) return;
+  function renderSubscriptionBanner() {
+    const bannerEl = document.getElementById('subscription-status-banner');
+    if (!bannerEl) return;
 
-    if (!state.goals.length) {
-      grid.innerHTML =
-        '<p style="color: var(--text-secondary); font-size: 0.9rem;">Nenhuma meta salva ainda.</p>';
+    if (!state.subscription) {
+      bannerEl.textContent = 'Plano atual: Gratuito / Sem assinatura ativa.';
       return;
     }
 
-    grid.innerHTML = state.goals
-      .map((goal) => {
-        return `
-          <div class="card" style="margin: 0;">
-            <h3 style="font-size: 1rem; margin-bottom: 6px;">${escapeHtml(goal.title)}</h3>
-            <p style="color: var(--text-secondary); font-size: 0.9rem; margin-bottom: 10px;">Meta: <strong>${formatBRL(goal.target)}</strong></p>
-            <button type="button" class="btn-secondary delete-goal-btn" data-id="${escapeHtml(goal.id)}" style="padding: 4px 10px; font-size: 0.78rem;">Remover</button>
-          </div>
-        `;
-      })
-      .join('');
+    const expDate = state.subscription.expiresAt ? formatDateBR(state.subscription.expiresAt) : '-';
+    bannerEl.textContent = `Plano ativo: ${state.subscription.planName || 'Assinatura'} · Válido até ${expDate}`;
   }
 
-  function renderSubscriptionBanner() {
-    const bannerText = document.getElementById('trial-status-text');
-    if (!bannerText) return;
-    if (state.subscription && state.subscription.planName) {
-      bannerText.textContent = `Plano ativo: ${state.subscription.planName} — Vencimento: ${formatDateBR(state.subscription.expiresAt)}.`;
-    } else {
-      bannerText.textContent = 'Teste grátis de 7 dias disponível para ativação.';
-    }
-  }async function submitCheckout({ mode, planName, isTrial }) {
+  async function submitCheckout({ mode, planName, isTrial }) {
     const emailInput = document.getElementById('login-email') || document.getElementById('reg-email');
     const phoneInput = document.getElementById('reg-phone');
     const nameInput = document.getElementById('reg-name');
@@ -652,6 +673,158 @@
     renderAll();
   }
 
+  function parseVoiceCommand(rawTranscript) {
+    const originalText = String(rawTranscript || '').trim();
+    const normalized = originalText
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    let type = 'expense';
+    if (/\b(recebi|receita|entrada|salario|salarios|deposito|ganhei|freela|venda|pix recebido)\b/.test(normalized)) {
+      type = 'income';
+    } else if (/\b(investi|investimento|aporte|acao|acoes|tesouro|cdb|fii|cripto|bolsa)\b/.test(normalized)) {
+      type = 'investment';
+    }
+
+    let totalInstallments = 1;
+    const installmentMatch =
+      normalized.match(/(?:em|parcelado\s+em|parcelas?\s+em|de)\s+(\d{1,2})\s*(?:x|vezes|parcelas?)\b/) ||
+      normalized.match(/\b(\d{1,2})\s*(?:x|vezes|parcelas?)\b/);
+
+    if (installmentMatch) {
+      const parsedInst = parseInt(installmentMatch[1], 10);
+      if (parsedInst >= 2 && parsedInst <= 72) {
+        totalInstallments = parsedInst;
+      }
+    }
+
+    let amount = 0;
+    const currencyMatch = normalized.match(/(?:r\$\s*)?(\d+(?:[.,]\d{1,2})?)(?:\s*(?:reais|real|conto|contos))?/);
+    if (currencyMatch) {
+      amount = parseCurrencyInput(currencyMatch[1]);
+    }
+    if (amount <= 0) {
+      const anyNumberMatch = normalized.match(/\b(\d+(?:[.,]\d{1,2})?)\b/);
+      if (anyNumberMatch) {
+        amount = parseCurrencyInput(anyNumberMatch[1]);
+      }
+    }
+
+    let cleanedDesc = originalText
+      .replace(/\b(r\$|reais|real|de|em|no|na|nos|nas|por|para|parcelado|parcelas?|vezes|x)\b/gi, ' ')
+      .replace(/\b(comprei|gastei|paguei|lancamento|lancar|recebi|entrada|investi|investimento|aporte|no\s+estabelecimento|estabelecimento)\b/gi, ' ')
+      .replace(/\d+(?:[.,]\d{1,2})?/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (!cleanedDesc) {
+      cleanedDesc =
+        type === 'income'
+          ? 'Entrada por voz'
+          : type === 'investment'
+            ? 'Investimento por voz'
+            : 'Compra por voz';
+    } else {
+      cleanedDesc = cleanedDesc.charAt(0).toUpperCase() + cleanedDesc.slice(1);
+    }
+
+    return {
+      description: cleanedDesc,
+      amount,
+      type,
+      totalInstallments,
+      date: todayISO(),
+      category: 'Outros'
+    };
+  }
+
+  function getTransactionFormElements() {
+    const txForm =
+      document.getElementById('transaction-form') ||
+      document.querySelector('form[data-form="transaction"]') ||
+      document.querySelector('form');
+
+    const descInput =
+      document.getElementById('description') ||
+      document.getElementById('tx-description') ||
+      document.getElementById('estabelecimento') ||
+      txForm?.querySelector('input[name="description"], input[id*="desc"], input[id*="estab"]');
+
+    const amountInput =
+      document.getElementById('amount') ||
+      document.getElementById('tx-amount') ||
+      document.getElementById('valor') ||
+      txForm?.querySelector('input[name="amount"], input[id*="amount"], input[id*="valor"]');
+
+    const dateInput =
+      document.getElementById('date') ||
+      document.getElementById('tx-date') ||
+      document.getElementById('data') ||
+      txForm?.querySelector('input[type="date"], input[name="date"]');
+
+    const typeInput =
+      document.getElementById('type') ||
+      document.getElementById('tx-type') ||
+      document.getElementById('tipo') ||
+      txForm?.querySelector('select[name="type"], select[id*="type"], select[id*="tipo"]');
+
+    const catInput =
+      document.getElementById('category') ||
+      document.getElementById('tx-category') ||
+      document.getElementById('categoria') ||
+      txForm?.querySelector('select[name="category"], select[id*="category"], select[id*="categoria"]');
+
+    const instInput =
+      document.getElementById('installments') ||
+      document.getElementById('tx-installments') ||
+      document.getElementById('parcelas') ||
+      txForm?.querySelector('input[name="installments"], input[id*="installment"], input[id*="parcela"]');
+
+    return { txForm, descInput, amountInput, dateInput, typeInput, catInput, instInput };
+  }
+
+  function applyVoiceTransaction(transcript) {
+    console.log('[Meu Financeiro] Transcrição recebida pela voz:', transcript);
+    const parsed = parseVoiceCommand(transcript);
+    console.log('[Meu Financeiro] Dados extraídos da voz:', parsed);
+
+    if (!parsed.amount || parsed.amount <= 0) {
+      notifyUser(`Ouvi "${transcript}", mas não identifiquei um valor maior que zero.`);
+      return;
+    }
+
+    const { txForm, descInput, amountInput, dateInput, typeInput, catInput, instInput } =
+      getTransactionFormElements();
+
+    if (descInput) descInput.value = parsed.description;
+    if (amountInput) {
+      amountInput.value =
+        amountInput.type === 'number'
+          ? String(parsed.amount)
+          : parsed.amount.toFixed(2).replace('.', ',');
+    }
+    if (dateInput) dateInput.value = parsed.date;
+    if (typeInput) typeInput.value = parsed.type;
+    if (catInput && !catInput.value) catInput.value = parsed.category;
+    if (instInput) instInput.value = String(parsed.totalInstallments);
+
+    notifyUser(
+      `Lançando automaticamente: ${parsed.description} · ${formatBRL(parsed.amount)}${parsed.totalInstallments > 1 ? ` (${parsed.totalInstallments}x)` : ''}...`
+    );
+
+    addTransaction(parsed);
+
+    if (txForm) {
+      txForm.reset();
+      if (dateInput) dateInput.value = todayISO();
+    }
+
+    notifyUser(
+      `Lançamento "${parsed.description}" (${formatBRL(parsed.amount)}) salvo e atualizado!`
+    );
+  }
+
   function renderAll() {
     renderDashboard();
     renderTransactions();
@@ -662,69 +835,28 @@
 
   window.renderAll = renderAll;
 
-  function bindDelegatedActions() {
-    if (document.body.dataset.mfDelegated === 'true') return;
-    document.body.dataset.mfDelegated = 'true';
-
-    document.addEventListener('click', (e) => {
-      const target = e.target instanceof Element ? e.target : null;
-      if (!target) return;
-
-      const navBtn = target.closest('.nav-item[data-section]');
-      if (navBtn) {
-        e.preventDefault();
-        showSection(navBtn.dataset.section);
-        return;
-      }
-
-      const hideBtn = target.closest('#toggle-balance-btn, #toggle-hide-balance, [data-action="toggle-balance"]');
-      if (hideBtn) {
-        e.preventDefault();
-        handleToggleHideBalance();
-        return;
-      }
-
-      const deleteTxBtn = target.closest('.delete-tx-btn');
-      if (deleteTxBtn) {
-        e.preventDefault();
-        deleteTransactionById(deleteTxBtn.dataset.id);
-        return;
-      }
-
-      const payInstBtn = target.closest('.pay-installment-btn');
-      if (payInstBtn) {
-        e.preventDefault();
-        const txTarget = state.transactions.find((t) => t.id === payInstBtn.dataset.id);
-        if (!txTarget) return;
-        txTarget.isPaid = true;
-        txTarget.paidInstallments = Number(txTarget.totalInstallments) || 1;
-        saveState();
-        renderInstallments();
-        renderTransactions();
-        renderDashboard();
-        return;
-      }
-
-      const deleteInstBtn = target.closest('.delete-installment-btn');
-      if (deleteInstBtn) {
-        e.preventDefault();
-        deleteTransactionById(deleteInstBtn.dataset.id);
-        return;
-      }
-
-      const deleteGoalBtn = target.closest('.delete-goal-btn');
-      if (deleteGoalBtn) {
-        e.preventDefault();
-        state.goals = state.goals.filter((g) => g.id !== deleteGoalBtn.dataset.id);
-        saveState();
-        renderGoals();
-        renderDashboard();
-      }
-    });
-  }
-
   function bindEvents() {
-    bindDelegatedActions();
+    const hideBtn = getHideBalanceButton();
+    if (hideBtn) {
+      hideBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        state.hideBalance = !state.hideBalance;
+        saveState();
+        renderDashboard();
+        renderTransactions();
+        toggleHideBalanceVisual(hideBtn);
+      });
+    } else {
+      console.warn('[Meu Financeiro] Botão de ocultar saldo não encontrado.');
+    }
+
+    const navButtons = document.querySelectorAll('.nav-item[data-section]');
+    navButtons.forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        showSection(btn.dataset.section);
+      });
+    });
 
     const logoutBtn = document.getElementById('logout-btn');
     if (logoutBtn) {
@@ -775,17 +907,11 @@
       });
     }
 
-    const txForm = document.getElementById('transaction-form');
+    const { txForm, descInput, amountInput, dateInput, typeInput, catInput, instInput } =
+      getTransactionFormElements();
     if (txForm) {
       txForm.addEventListener('submit', (e) => {
         e.preventDefault();
-        const descInput = document.getElementById('description');
-        const amountInput = document.getElementById('amount');
-        const dateInput = document.getElementById('date');
-        const typeInput = document.getElementById('type');
-        const catInput = document.getElementById('category');
-        const instInput = document.getElementById('installments');
-
         const description = (descInput && descInput.value.trim()) || 'Lançamento';
         const amount = parseCurrencyInput(amountInput && amountInput.value);
         const date = (dateInput && dateInput.value) || todayISO();
@@ -803,6 +929,8 @@
         if (dateInput) dateInput.value = todayISO();
         notifyUser(`Lançamento "${description}" adicionado.`);
       });
+    } else {
+      console.warn('[Meu Financeiro] Formulário #transaction-form não encontrado.');
     }
 
     const scanReceiptBtn = document.getElementById('scan-receipt-btn');
@@ -948,42 +1076,143 @@
       });
     }
 
-    console.log('[Meu Financeiro] Eventos vinculados com sucesso.');
+    console.log('[Meu Financeiro] Eventos vinculados:', {
+      navButtons: navButtons.length,
+      hideBtn: Boolean(hideBtn),
+      txForm: Boolean(txForm),
+      scanReceiptBtn: Boolean(scanReceiptBtn)
+    });
   }
 
   function setupVoice() {
-    const startBtn = document.getElementById('start-record-btn');
+    const startBtn =
+      document.getElementById('start-record-btn') ||
+      document.querySelector('[data-action="record-voice"], #voice-btn, .voice-record-btn');
     const waves = document.getElementById('voice-waves');
-    if (!startBtn) return;
+    if (!startBtn) {
+      console.warn('[Meu Financeiro] Botão de voz não encontrado.');
+      return;
+    }
+
+    const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognitionAPI) {
+      startBtn.addEventListener('click', () => {
+        notifyUser('Reconhecimento de voz não suportado neste navegador. Use Chrome ou Edge.');
+      });
+      return;
+    }
+
+    const recognition = new SpeechRecognitionAPI();
+    recognition.lang = 'pt-BR';
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    recognition.maxAlternatives = 1;
+
+    let finalTranscript = '';
+    let latestTranscript = '';
+    let processedForCurrentSession = false;
+
+    const setRecordingUI = (recording) => {
+      state.isRecording = recording;
+      startBtn.classList.toggle('recording', recording);
+      if (waves) waves.classList.toggle('active', recording);
+    };
+
+    const finalizeVoiceCapture = () => {
+      if (processedForCurrentSession) return;
+      const spoken = (finalTranscript || latestTranscript || '').trim();
+      setRecordingUI(false);
+      if (spoken) {
+        processedForCurrentSession = true;
+        applyVoiceTransaction(spoken);
+      } else {
+        notifyUser('Microfone pronto.');
+      }
+    };
+
+    recognition.onstart = () => {
+      finalTranscript = '';
+      latestTranscript = '';
+      processedForCurrentSession = false;
+      setRecordingUI(true);
+      notifyUser('Ouvindo... fale o estabelecimento, valor e parcelas.');
+    };
+
+    recognition.onresult = (event) => {
+      let interimTranscript = '';
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const chunk = event.results[i][0]?.transcript || '';
+        if (event.results[i].isFinal) {
+          finalTranscript += `${chunk} `;
+        } else {
+          interimTranscript += `${chunk} `;
+        }
+      }
+
+      latestTranscript = (finalTranscript || interimTranscript).trim();
+      if (latestTranscript) {
+        notifyUser(`Ouvindo: "${latestTranscript}"`);
+      }
+    };
+
+    recognition.onerror = (event) => {
+      console.error('[Meu Financeiro] Erro no reconhecimento de voz:', event.error);
+      setRecordingUI(false);
+      processedForCurrentSession = true;
+      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        notifyUser('Permissão do microfone negada. Libere o acesso nas configurações do navegador.');
+      } else if (event.error === 'no-speech') {
+        notifyUser('Nenhuma fala detectada. Tente novamente.');
+      } else {
+        notifyUser('Erro ao capturar áudio. Tente novamente.');
+      }
+    };
+
+    recognition.onend = () => {
+      finalizeVoiceCapture();
+    };
 
     startBtn.addEventListener('click', () => {
-      state.isRecording = !state.isRecording;
-      startBtn.classList.toggle('recording', state.isRecording);
-      if (waves) waves.classList.toggle('active', state.isRecording);
-      notifyUser(
-        state.isRecording
-          ? 'Ouvindo... clique novamente para parar.'
-          : 'Microfone pronto.'
-      );
+      if (state.isRecording) {
+        recognition.stop();
+        setTimeout(() => {
+          finalizeVoiceCapture();
+        }, 180);
+      } else {
+        finalTranscript = '';
+        latestTranscript = '';
+        processedForCurrentSession = false;
+        try {
+          recognition.start();
+        } catch (err) {
+          console.error('[Meu Financeiro] Falha ao iniciar reconhecimento:', err);
+          setRecordingUI(false);
+          notifyUser('Não foi possível iniciar o microfone.');
+        }
+      }
     });
   }
 
   function initApp() {
-    loadState();
-    const dateInput = document.getElementById('date');
-    if (dateInput && !dateInput.value) {
-      dateInput.value = todayISO();
+    try {
+      loadState();
+      const { dateInput } = getTransactionFormElements();
+      if (dateInput && !dateInput.value) {
+        dateInput.value = todayISO();
+      }
+      renderAuthVisibility();
+      bindEvents();
+      setupVoice();
+      renderAll();
+      showSection(state.activeSection || 'dashboard-section');
+      toggleHideBalanceVisual();
+    } catch (err) {
+      console.error('Erro na inicialização do app:', err);
     }
-    try { renderAuthVisibility(); } catch (err) { console.error('renderAuthVisibility:', err); }
-    try { bindEvents(); } catch (err) { console.error('bindEvents:', err); }
-    try { setupVoice(); } catch (err) { console.error('setupVoice:', err); }
-    try { renderAll(); } catch (err) { console.error('renderAll:', err); }
-    try { showSection(state.activeSection || 'dashboard-section'); } catch (err) { console.error('showSection:', err); }
-    try { toggleHideBalanceVisual(); } catch (err) { console.error('toggleHideBalanceVisual:', err); }
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initApp, { once: true });
+    document.addEventListener('DOMContentLoaded', initApp);
   } else {
     initApp();
   }

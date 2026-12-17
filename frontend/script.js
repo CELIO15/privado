@@ -293,7 +293,7 @@
     const areaPath =
       coords.length > 1
         ? `M ${coords[0].x.toFixed(1)} ${zeroY.toFixed(1)} L ${coords
-            .map((c) => `${c.x.toFixed(1)}${c.y.toFixed(1)}`)
+            .map((c) => `${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
             .join(' L ')} L ${coords[coords.length - 1].x.toFixed(1)} ${zeroY.toFixed(1)} Z`
         : '';
 
@@ -542,7 +542,9 @@
     } else {
       bannerText.textContent = 'Teste grátis de 7 dias disponível para ativação.';
     }
-  }async function submitCheckout({ mode, planName, isTrial }) {
+  }
+
+  async function submitCheckout({ mode, planName, isTrial }) {
     const emailInput = document.getElementById('login-email') || document.getElementById('reg-email');
     const phoneInput = document.getElementById('reg-phone');
     const nameInput = document.getElementById('reg-name');
@@ -654,6 +656,8 @@
     renderInstallments();
     renderSubscriptionBanner();
   }
+
+  window.renderAll = renderAll;
 
   function bindEvents() {
     const hideBtn = getHideBalanceButton();
@@ -933,7 +937,9 @@
     }
   }
 
-  
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initApp);
+  } else {
     initApp();
   }
 })();

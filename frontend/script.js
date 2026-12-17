@@ -949,7 +949,11 @@
     if (isImage && window.Tesseract && typeof window.Tesseract.recognize === 'function') {
       try {
         notifyUser(`Lendo texto da imagem "${file.name}"...`);
-        const ocrResult = await window.Tesseract.recognize(file, 'por');
+        const ocrPromise = window.Tesseract.recognize(file, 'por');
+        const timeoutPromise = new Promise((resolve) => {
+          setTimeout(() => resolve({ data: { text: '' } }), 12000);
+        });
+        const ocrResult = await Promise.race([ocrPromise, timeoutPromise]);
         return String(ocrResult?.data?.text || '').trim();
       } catch (ocrErr) {
         console.warn('[Meu Financeiro] OCR indisponível ou falhou, usando fallback:', ocrErr);
@@ -1163,7 +1167,8 @@
     }
 
     const { scanReceiptBtn, fileInput } = getScanControls();
-    if (scanReceiptBtn) {
+    if (scanReceiptBtn && !scanReceiptBtn.dataset.scanBound) {
+      scanReceiptBtn.dataset.scanBound = '1';
       scanReceiptBtn.addEventListener('click', async (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1218,7 +1223,7 @@
           scanReceiptBtn.disabled = false;
         }
       });
-    } else {
+    } else if (!scanReceiptBtn) {
       console.warn('[Meu Financeiro] Botão de escanear comprovante não encontrado.');
     }
 

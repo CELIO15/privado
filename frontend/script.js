@@ -468,7 +468,7 @@
       .sort((a, b) => {
         const dateCmp = String(a.date).localeCompare(String(b.date));
         if (dateCmp !== 0) return dateCmp;
-        return (Number(tx.installmentNumber) || 1) - (Number(b.installmentNumber) || 1);
+        return (Number(a.installmentNumber) || 1) - (Number(b.installmentNumber) || 1);
       });
 
     if (!items.length) {

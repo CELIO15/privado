@@ -19,6 +19,15 @@
     isRecording: false
   };
 
+  function escapeHtml(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   function formatBRL(value) {
     const num = Number(value) || 0;
     return num.toLocaleString('pt-BR', {
@@ -106,6 +115,7 @@
   }
 
   function showSection(sectionId) {
+    if (!sectionId) return;
     state.activeSection = sectionId;
     const sections = document.querySelectorAll('.app-section');
     sections.forEach((sec) => {
@@ -182,13 +192,17 @@
   }
 
   function toggleHideBalanceVisual(buttonEl) {
-    const icon = buttonEl.querySelector('i, svg, span');
+    const btn = buttonEl || document.getElementById('toggle-hide-balance');
+    if (!btn) return;
+
+    btn.classList.toggle('is-hidden', Boolean(state.hideBalance));
+    btn.setAttribute('aria-pressed', String(Boolean(state.hideBalance)));
+
+    const icon = btn.querySelector('i, svg, span');
     if (icon) {
-      if (state.hideBalance) {
-        icon.textContent = '🙈'; // Ou classe de olho fechado
-      } else {
-        icon.textContent = '👁️'; // Ou classe de olho aberto
-      }
+      icon.textContent = state.hideBalance ? '🙈' : '👁️';
+    } else {
+      btn.textContent = state.hideBalance ? '🙈' : '👁️';
     }
   }
 
@@ -578,12 +592,7 @@
     }
 
     saveState();
-    if (typeof renderAll === 'function') {
-        renderAll();
-    } else {
-        renderDashboard();
-        renderTransactions();
-    }
+    renderAll();
   }
 
   function parseBRLNumber(raw) {
@@ -615,6 +624,28 @@
         toggleHideBalanceVisual(hideBtn);
       });
     }
+
+    const navButtons = document.querySelectorAll('.nav-item[data-section]');
+    navButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        showSection(btn.dataset.section);
+      });
+    });
+
+    const startFilter = document.getElementById('filter-start-date');
+    const endFilter = document.getElementById('filter-end-date');
+    if (startFilter) {
+      startFilter.addEventListener('change', () => {
+        state.filterStartDate = startFilter.value || '';
+        renderTransactions();
+      });
+    }
+    if (endFilter) {
+      endFilter.addEventListener('change', () => {
+        state.filterEndDate = endFilter.value || '';
+        renderTransactions();
+      });
+    }
   }
 
   function setupVoice() {
@@ -623,16 +654,11 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     loadState();
+    renderAuthVisibility();
     bindEvents();
-    if (typeof setupVoice === 'function') {
-        setupVoice();
-    }
+    setupVoice();
     renderAll();
     showSection(state.activeSection || 'dashboard-section');
-
-    const hideBtn = document.getElementById('toggle-hide-balance');
-    if (hideBtn) {
-        toggleHideBalanceVisual(hideBtn);
-    }
+    toggleHideBalanceVisual();
   });
 })();

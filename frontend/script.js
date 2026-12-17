@@ -885,15 +885,43 @@
     };
   }
 
+  function normalizeForMatch(text) {
+    return String(text || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+  }
+
+  function isNoiseTokenOrContext(rawToken, contextText) {
+    const token = String(rawToken || '').trim();
+    const normCtx = normalizeForMatch(contextText);
+    const digitsOnly = token.replace(/\D/g, '');
+
+    // Códigos de barras, chaves de acesso, protocolos, numeração longa ou sem centavos
+    if (digitsOnly.length >= 7) return true;
+    if (!/[.,]\d{2}$/.test(token) && digitsOnly.length >= 5) return true;
+
+    // Datas, horas, CNPJ, CPF, CEP, telefone, códigos de autorização/NSU/transação
+    if (/\b\d{1,2}[/:.-]\d{1,2}(?:[/:.-]\d{2,4})?\b/.test(contextText)) return true;
+    if (/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b/.test(contextText)) return true;
+    if (/\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/.test(contextText)) return true;
+    if (
+      /\b(chave\s*de\s*acesso|codigo\s*de\s*barras|cod\.\s*barras|protocolo|autenticacao|autorizacao|nsu|cv|tid|id\s*da\s*transacao|transacao|pedido|nota\s*fiscal|serie|coo|ccf|cnpj|cpf|cep|hora|horario|agencia|conta)\b/.test(
+        normCtx
+      )
+    ) {
+      return true;
+    }
+
+    return false;
+  }
+
   function extractReceiptData(file, rawTextContent) {
     const fileName = String(file?.name || 'comprovante').replace(/\.[^/.]+$/, '');
     const cleanFileName = fileName.replace(/[_-]+/g, ' ').trim();
     const rawText = String(rawTextContent || '').trim();
     const combinedSource = [rawText, cleanFileName].join(' ').trim();
-    const normalized = combinedSource
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '');
+    const normalized = normalizeForMatch(combinedSource);
 
     let type = 'expense';
     if (/\b(recebi|receita|entrada|salario|deposito|ganhei|freela|venda|pix recebido)\b/.test(normalized)) {
@@ -909,89 +937,142 @@
       .map((l) => l.trim())
       .filter(Boolean);
 
-    const moneyRegex = /(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})|\d+,\d{2})/gi;
-    const scoredAmounts = [];
+    // Padrão rigoroso de moeda BR com centavos (ex.: 4.378,00 / 4378,00 / 437,80)
+    const currencyValueRegex = /(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2})/gi;
+    const candidates = [];
 
-    const scoreSourceText = (textSnippet, baseBonus = 0) => {
-      const normSnippet = textSnippet
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '');
+    const inspectLine = (line, lineIndex) => {
+      const prevLine = lines[lineIndex - 1] || '';
+      const nextLine = lines[lineIndex + 1] || '';
+      const windowText = [prevLine, line, nextLine].join(' ');
+      const normLine = normalizeForMatch(line);
+      const normWindow = normalizeForMatch(windowText);
 
-      const isDateOrId =
-        /\b\d{2}[/-]\d{2}[/-]\d{2,4}\b/.test(normSnippet) ||
-        /\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b/.test(normSnippet) ||
-        /\b(cpf|cnpj|cep|protocolo|nsu|autenticacao|codigo|hora)\b/.test(normSnippet);
+      // Detecta padrão "10x de R$ 437,80" para identificar valor da parcela vs total
+      const installmentPriceMatch = line.match(
+        new RegExp(`\\b(\\d{1,2})\\s*x\\s*(?:de\\s*)?(?:r\\$\\s*)?(\\d{1,3}(?:\\.\\d{3})*,\\d{2}|\\d+,\\d{2})`, 'i')
+      );
+      const installmentUnitVal = installmentPriceMatch
+        ? parseCurrencyInput(installmentPriceMatch[2])
+        : null;
 
-      let score = baseBonus;
-      if (isDateOrId) score -= 50;
-      if (/r\$/i.test(textSnippet)) score += 15;
-      if (/\b(valor\s*total|total\s*geral|total\s*a\s*pagar|total|valor\s*pago|pago|compra)\b/.test(normSnippet)) {
-        score += 35;
-      }
-      if (/\b(parcela|parcelas|vezes|\d{1,2}\s*x)\b/.test(normSnippet)) {
-        score += 10;
-      }
-      if (/\b(troco|desconto|taxa|juros|multa|saldo|limite)\b/.test(normSnippet)) {
-        score -= 10;
-      }
+      for (const match of line.matchAll(currencyValueRegex)) {
+        const rawMatchStr = match[0];
+        const numPart = match[1];
+        const val = parseCurrencyInput(numPart);
 
-      for (const m of textSnippet.matchAll(moneyRegex)) {
-        const val = parseCurrencyInput(m[1]);
-        if (val > 0 && val < 10000000) {
-          scoredAmounts.push({
-            value: val,
-            score,
-            hasExplicitTotal: /\b(valor\s*total|total\s*geral|total\s*a\s*pagar|total|valor\s*pago)\b/.test(
-              normSnippet
-            )
-          });
+        if (!Number.isFinite(val) || val <= 0 || val >= 1000000) continue;
+
+        const matchStart = match.index ?? 0;
+        const localSlice = line.slice(Math.max(0, matchStart - 28), Math.min(line.length, matchStart + rawMatchStr.length + 28));
+
+        if (isNoiseTokenOrContext(numPart, localSlice) || isNoiseTokenOrContext(numPart, windowText)) {
+          continue;
         }
+
+        let score = 0;
+
+        // Forte prioridade para linhas que marcam explicitamente o valor total da compra/pagamento
+        if (/\b(valor\s*total|total\s*geral|total\s*a\s*pagar|total\s*da\s*compra|valor\s*pago|total\s*pago|total)\b/.test(normLine)) {
+          score += 65;
+        } else if (/\b(valor\s*total|total\s*geral|total\s*a\s*pagar|total|valor\s*pago)\b/.test(normWindow)) {
+          score += 30;
+        }
+
+        if (/r\$/i.test(rawMatchStr) || /r\$/i.test(line)) {
+          score += 20;
+        }
+
+        if (/\b(aprovado|aprovada|pagamento\s*aprovado|compra\s*aprovada|mercado\s*pago|credito)\b/.test(normWindow)) {
+          score += 18;
+        }
+
+        // Se este valor for o valor unitário de uma parcela ("10x de R$ 437,80"), penaliza levemente
+        // frente ao valor total cheio, a menos que não exista total explícito
+        if (
+          installmentUnitVal !== null &&
+          Math.abs(val - installmentUnitVal) < 0.01 &&
+          !/\b(valor\s*total|total\s*geral|total\s*a\s*pagar|total)\b/.test(normLine)
+        ) {
+          score -= 18;
+        }
+
+        // Penaliza linhas de subtotal/desconto/troco/juros/taxa
+        if (/\b(subtotal|desconto|troco|juros|multa|taxa|tarifa)\b/.test(normLine)) {
+          score -= 35;
+        }
+
+        candidates.push({
+          value: val,
+          score,
+          lineIndex
+        });
       }
     };
 
-    lines.forEach((line, idx) => {
-      const neighbor = [lines[idx - 1] || '', line, lines[idx + 1] || ''].join(' ');
-      scoreSourceText(neighbor, 5);
-    });
+    lines.forEach((line, idx) => inspectLine(line, idx));
 
-    if (scoredAmounts.length === 0) {
-      scoreSourceText(combinedSource, 0);
-    }
-
+    // Se algum candidato tem marcador explícito de total, prioriza fortemente entre eles
+    const totalMarked = candidates.filter((c) => c.score >= 55);
     let amount = 0;
-    if (scoredAmounts.length > 0) {
-      scoredAmounts.sort((a, b) => {
+
+    if (totalMarked.length > 0) {
+      totalMarked.sort((a, b) => {
         if (b.score !== a.score) return b.score - a.score;
         return b.value - a.value;
       });
-      amount = scoredAmounts[0].value;
+      amount = totalMarked[0].value;
+    } else if (candidates.length > 0) {
+      candidates.sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        return b.value - a.value;
+      });
+      amount = candidates[0].value;
+    }
+
+    // Se identificamos N parcelas e um valor candidato parece ser o valor da parcela (ex.: 437,80 * 10 = 4378,00)
+    // e o total explícito não foi lido, tenta verificar se há total próximo
+    if (amount > 0 && totalInstallments > 1 && totalMarked.length === 0) {
+      const possibleTotalFromInstallment = Math.round(amount * totalInstallments * 100) / 100;
+      const matchingTotalCandidate = candidates.find(
+        (c) => Math.abs(c.value - possibleTotalFromInstallment) < 0.05
+      );
+      if (matchingTotalCandidate && matchingTotalCandidate.score >= 10) {
+        amount = matchingTotalCandidate.value;
+      }
     }
 
     if (!amount || amount <= 0) {
       const parsedFallback = parseVoiceCommand(combinedSource);
-      amount = parsedFallback.amount;
+      if (parsedFallback.amount > 0 && parsedFallback.amount < 1000000) {
+        amount = parsedFallback.amount;
+      }
     }
 
     if (!amount || amount <= 0) {
       const formVals = getTransactionFormElements();
       const manualAmt = parseCurrencyInput(formVals.amountInput?.value);
-      amount = manualAmt > 0 ? manualAmt : 10;
+      amount = manualAmt > 0 ? manualAmt : 0;
     }
 
     let description = '';
-    const merchantLine = lines.find(
-      (line) =>
+    const merchantLine = lines.find((line) => {
+      const normL = normalizeForMatch(line);
+      const digitCount = (line.match(/\d/g) || []).length;
+      return (
         line.length >= 3 &&
         line.length <= 45 &&
-        !/\b(comprovante|recibo|cupom|fiscal|cnpj|cpf|data|hora|total|subtotal|parcela|pagamento|pix|credito|debito|r\$)\b/i.test(
-          line
-        ) &&
-        !/^\d+[.,]?\d*$/.test(line.trim())
-    );
+        digitCount <= 4 &&
+        !/\b(comprovante|recibo|cupom|fiscal|cnpj|cpf|data|hora|total|subtotal|parcela|pagamento|pix|credito|debito|r\$|nsu|autenticacao|protocolo)\b/.test(
+          normL
+        )
+      );
+    });
 
     if (merchantLine) {
       description = merchantLine.replace(/\s+/g, ' ').trim();
+    } else if (/mercado\s*pago/i.test(combinedSource)) {
+      description = 'Mercado Pago';
     } else {
       const parsedDesc = parseVoiceCommand(cleanFileName).description;
       if (
@@ -1018,6 +1099,54 @@
     };
   }
 
+  function preprocessImageForOcr(file) {
+    return new Promise((resolve) => {
+      try {
+        if (typeof document === 'undefined' || typeof Image === 'undefined') {
+          resolve(file);
+          return;
+        }
+
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onload = () => {
+            try {
+              const scale = img.width < 1200 ? Math.min(2.5, 1400 / Math.max(1, img.width)) : 1.5;
+              const canvas = document.createElement('canvas');
+              canvas.width = Math.max(1, Math.round(img.width * scale));
+              canvas.height = Math.max(1, Math.round(img.height * scale));
+              const ctx = canvas.getContext('2d');
+              if (!ctx) {
+                resolve(file);
+                return;
+              }
+
+              ctx.filter = 'grayscale(100%) contrast(145%) brightness(108%)';
+              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+              canvas.toBlob(
+                (blob) => {
+                  resolve(blob || file);
+                },
+                'image/png',
+                0.95
+              );
+            } catch (_) {
+              resolve(file);
+            }
+          };
+          img.onerror = () => resolve(file);
+          img.src = ev.target?.result || '';
+        };
+        reader.onerror = () => resolve(file);
+        reader.readAsDataURL(file);
+      } catch (_) {
+        resolve(file);
+      }
+    });
+  }
+
   async function readReceiptFileText(file) {
     if (!file) return '';
     const isTextLike =
@@ -1040,12 +1169,15 @@
     if (isImage && window.Tesseract && typeof window.Tesseract.recognize === 'function') {
       try {
         notifyUser(`Escaneando imagem "${file.name}"...`);
-        const ocrPromise = window.Tesseract.recognize(file, 'por');
+        const preparedInput = await preprocessImageForOcr(file);
+        const ocrPromise = window.Tesseract.recognize(preparedInput, 'por');
         const timeoutPromise = new Promise((resolve) => {
-          setTimeout(() => resolve({ data: { text: '' } }), 15000);
+          setTimeout(() => resolve({ data: { text: '' } }), 20000);
         });
         const ocrResult = await Promise.race([ocrPromise, timeoutPromise]);
-        return String(ocrResult?.data?.text || '').trim();
+        const extractedText = String(ocrResult?.data?.text || '').trim();
+        console.log('[Meu Financeiro] Texto OCR bruto:', extractedText);
+        return extractedText;
       } catch (ocrErr) {
         console.warn('[Meu Financeiro] OCR indisponível ou falhou, usando fallback:', ocrErr);
         return '';
@@ -1287,6 +1419,14 @@
         try {
           const rawText = await readReceiptFileText(file);
           const txData = extractReceiptData(file, rawText);
+          console.log('[Meu Financeiro] Dados extraídos do comprovante:', txData);
+
+          if (!txData.amount || txData.amount <= 0) {
+            notifyUser(
+              `Não consegui identificar o valor total com segurança em "${file.name}". Confira ou digite o valor manualmente.`
+            );
+            return;
+          }
 
           addTransaction(txData);
 

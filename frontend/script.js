@@ -119,7 +119,8 @@
     state.activeSection = sectionId;
     const sections = document.querySelectorAll('.app-section');
     sections.forEach((sec) => {
-      sec.style.display = sec.id === sectionId ? (sec.id === 'dashboard-section' ? 'flex' : 'block') : 'none';
+      sec.style.display =
+        sec.id === sectionId ? (sec.id === 'dashboard-section' ? 'flex' : 'block') : 'none';
     });
 
     const navItems = document.querySelectorAll('.nav-item[data-section]');
@@ -191,12 +192,20 @@
     renderBalanceChart();
   }
 
+  function getHideBalanceButton() {
+    return (
+      document.getElementById('toggle-balance-btn') ||
+      document.getElementById('toggle-hide-balance')
+    );
+  }
+
   function toggleHideBalanceVisual(buttonEl) {
-    const btn = buttonEl || document.getElementById('toggle-hide-balance');
+    const btn = buttonEl || getHideBalanceButton();
     if (!btn) return;
 
     btn.classList.toggle('is-hidden', Boolean(state.hideBalance));
     btn.setAttribute('aria-pressed', String(Boolean(state.hideBalance)));
+    btn.title = state.hideBalance ? 'Mostrar saldo' : 'Ocultar saldo';
 
     const icon = btn.querySelector('i, svg, span');
     if (icon) {
@@ -218,12 +227,14 @@
 
     const sorted = [...state.transactions].sort((a, b) => String(a.date).localeCompare(String(b.date)));
     let running = 0;
-    const points = sorted.map((tx) => {
-      const amt = Number(tx.amount) || 0;
-      if (tx.type === 'income') running += amt;
-      else running -= amt;
-      return { date: formatDateBR(tx.date), value: running };
-    }).slice(-10);
+    const points = sorted
+      .map((tx) => {
+        const amt = Number(tx.amount) || 0;
+        if (tx.type === 'income') running += amt;
+        else running -= amt;
+        return { date: formatDateBR(tx.date), value: running };
+      })
+      .slice(-10);
 
     const width = 640;
     const height = 190;
@@ -275,9 +286,10 @@
     const dotsAndLabels = coords
       .map((c) => {
         const dotColor = c.value >= 0 ? '#10b981' : '#ef4444';
+        const labelText = state.hideBalance ? '••••' : formatBRL(c.value);
         return `
           <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="4.5" fill="${dotColor}" stroke="#0f172a" stroke-width="1.5" />
-          <text x="${c.x.toFixed(1)}" y="${(c.y - 9).toFixed(1)}" text-anchor="middle" fill="#e2e8f0" font-size="10">${formatBRL(c.value)}</text>
+          <text x="${c.x.toFixed(1)}" y="${(c.y - 9).toFixed(1)}" text-anchor="middle" fill="#e2e8f0" font-size="10">${labelText}</text>
           <text x="${c.x.toFixed(1)}" y="${height - 10}" text-anchor="middle" fill="rgba(255,255,255,0.6)" font-size="10">${c.date}</text>
         `;
       })
@@ -299,11 +311,7 @@
           </defs>
           ${gridLines}
           <line x1="${padLeft}" y1="${zeroY.toFixed(1)}" x2="${width - padRight}" y2="${zeroY.toFixed(1)}" stroke="rgba(255,255,255,0.22)" stroke-width="1" />
-          ${
-            areaPath
-              ? `<path d="${areaPath}" fill="url(#${defsId})" />`
-              : ''
-          }
+          ${areaPath ? `<path d="${areaPath}" fill="url(#${defsId})" />` : ''}
           ${
             coords.length > 1
               ? `<polyline fill="none" stroke="#3b82f6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)" points="${polylinePoints}" />`
@@ -354,15 +362,16 @@
             : tx.totalInstallments && tx.totalInstallments > 1
               ? ` (${tx.totalInstallments}x)`
               : '';
+        const amountDisplay = state.hideBalance ? '••••••' : formatBRL(tx.amount);
         return `
           <tr>
             <td>${formatDateBR(tx.date)}</td>
             <td>${escapeHtml(tx.description)}${parcelaInfo}</td>
             <td>${escapeHtml(tx.category || 'Outros')}</td>
             <td>${typeLabels[tx.type] || 'Saída'}</td>
-            <td>${formatBRL(tx.amount)}</td>
+            <td>${amountDisplay}</td>
             <td class="no-print">
-              <button type="button" class="btn-secondary delete-tx-btn" data-id="${tx.id}" title="Excluir lançamento" style="padding: 4px 10px; font-size: 0.78rem;">🗑️ Excluir</button>
+              <button type="button" class="btn-secondary delete-tx-btn" data-id="${escapeHtml(tx.id)}" title="Excluir lançamento" style="padding: 4px 10px; font-size: 0.78rem;">🗑️ Excluir</button>
             </td>
           </tr>
         `;
@@ -423,7 +432,7 @@
                 <button
                   type="button"
                   class="${isPaid ? 'btn-secondary' : 'btn-primary'} pay-installment-btn"
-                  data-id="${tx.id}"
+                  data-id="${escapeHtml(tx.id)}"
                   ${isPaid ? 'disabled' : ''}
                   style="padding: 6px 12px; font-size: 0.82rem;"
                 >
@@ -432,7 +441,7 @@
                 <button
                   type="button"
                   class="btn-secondary delete-installment-btn"
-                  data-id="${tx.id}"
+                  data-id="${escapeHtml(tx.id)}"
                   title="Excluir parcela"
                   aria-label="Excluir parcela"
                   style="padding: 6px 10px; font-size: 0.85rem; line-height: 1;"
@@ -480,7 +489,7 @@
           <div class="card" style="margin: 0;">
             <h3 style="font-size: 1rem; margin-bottom: 6px;">${escapeHtml(goal.title)}</h3>
             <p style="color: var(--text-secondary); font-size: 0.9rem; margin-bottom: 10px;">Meta: <strong>${formatBRL(goal.target)}</strong></p>
-            <button type="button" class="btn-secondary delete-goal-btn" data-id="${goal.id}" style="padding: 4px 10px; font-size: 0.78rem;">Remover</button>
+            <button type="button" class="btn-secondary delete-goal-btn" data-id="${escapeHtml(goal.id)}" style="padding: 4px 10px; font-size: 0.78rem;">Remover</button>
           </div>
         `;
       })
@@ -513,8 +522,14 @@
 
     const payload = {
       name: (nameInput && nameInput.value.trim()) || (state.session && state.session.name) || 'Cliente',
-      email: (emailInput && emailInput.value.trim()) || (state.session && state.session.email) || 'cliente@exemplo.com',
-      phone: (phoneInput && phoneInput.value.trim()) || (state.session && state.session.phone) || '11999999999',
+      email:
+        (emailInput && emailInput.value.trim()) ||
+        (state.session && state.session.email) ||
+        'cliente@exemplo.com',
+      phone:
+        (phoneInput && phoneInput.value.trim()) ||
+        (state.session && state.session.phone) ||
+        '11999999999',
       whatsappConsent: true,
       mode,
       planName,
@@ -538,7 +553,16 @@
       }
     } catch (err) {
       console.error('Erro no checkout:', err);
-      alert('Falha de comunicação com o servidor ao registrar assinatura.');
+      const fallbackExpires = addMonthsISO(todayISO(), isTrial ? 0 : 1);
+      state.subscription = {
+        planName: planName || (isTrial ? 'Teste Gratuito (7 dias)' : 'Assinatura Mensal'),
+        expiresAt: isTrial
+          ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+          : `${fallbackExpires}T23:59:59.000Z`
+      };
+      saveState();
+      renderSubscriptionBanner();
+      alert('Registro salvo localmente (servidor offline ou sem resposta).');
     }
   }
 
@@ -556,9 +580,10 @@
 
       const createdInstallments = [];
       for (let i = 0; i < totalInstallments; i += 1) {
-        const installmentAmount = i === totalInstallments - 1
-          ? Math.round((perInstallment + remainder) * 100) / 100
-          : perInstallment;
+        const installmentAmount =
+          i === totalInstallments - 1
+            ? Math.round((perInstallment + remainder) * 100) / 100
+            : perInstallment;
 
         createdInstallments.push({
           id: `${baseId}_${i + 1}`,
@@ -595,45 +620,96 @@
     renderAll();
   }
 
-  function parseBRLNumber(raw) {
-    if (!raw) return 0;
-    const cleaned = String(raw).replace(/\s+/g, '');
-    if (cleaned.includes(',') && cleaned.includes('.')) {
-      return parseFloat(cleaned.replace(/\./g, '').replace(',', '.'));
-    }
-    if (cleaned.includes(',')) {
-      return parseFloat(cleaned.replace(',', '.'));
-    }
-    return parseFloat(cleaned);
-  }
-
   function renderAll() {
     renderDashboard();
     renderTransactions();
     renderGoals();
     renderInstallments();
+    renderSubscriptionBanner();
   }
 
   function bindEvents() {
-    const hideBtn = document.getElementById('toggle-hide-balance');
+    const hideBtn = getHideBalanceButton();
     if (hideBtn) {
-      hideBtn.addEventListener('click', () => {
+      hideBtn.addEventListener('click', (e) => {
+        e.preventDefault();
         state.hideBalance = !state.hideBalance;
         saveState();
         renderDashboard();
+        renderTransactions();
         toggleHideBalanceVisual(hideBtn);
       });
     }
 
     const navButtons = document.querySelectorAll('.nav-item[data-section]');
     navButtons.forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
         showSection(btn.dataset.section);
       });
     });
 
+    const txForm = document.getElementById('transaction-form');
+    if (txForm) {
+      txForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const descInput = document.getElementById('description');
+        const amountInput = document.getElementById('amount');
+        const dateInput = document.getElementById('date');
+        const typeInput = document.getElementById('type');
+        const catInput = document.getElementById('category');
+        const instInput = document.getElementById('installments');
+
+        const description = (descInput && descInput.value.trim()) || 'Lançamento';
+        const amount = Number(amountInput && amountInput.value) || 0;
+        const date = (dateInput && dateInput.value) || todayISO();
+        const type = (typeInput && typeInput.value) || 'expense';
+        const category = (catInput && catInput.value) || 'Outros';
+        const totalInstallments = Math.max(1, parseInt(instInput && instInput.value, 10) || 1);
+
+        if (amount <= 0) {
+          alert('Informe um valor maior que zero.');
+          return;
+        }
+
+        addTransaction({ description, amount, date, type, category, totalInstallments });
+        txForm.reset();
+        if (dateInput) dateInput.value = todayISO();
+      });
+    }
+
+    const goalForm = document.getElementById('goal-form');
+    if (goalForm) {
+      goalForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const titleInput = document.getElementById('goal-title');
+        const targetInput = document.getElementById('goal-target');
+
+        const title = (titleInput && titleInput.value.trim()) || '';
+        const target = Number(targetInput && targetInput.value) || 0;
+
+        if (!title || target <= 0) {
+          alert('Preencha o nome da meta e um valor alvo maior que zero.');
+          return;
+        }
+
+        state.goals.push({
+          id: String(Date.now()),
+          title,
+          target
+        });
+        saveState();
+        renderGoals();
+        renderDashboard();
+        goalForm.reset();
+      });
+    }
+
     const startFilter = document.getElementById('filter-start-date');
     const endFilter = document.getElementById('filter-end-date');
+    const clearFilterBtn = document.getElementById('clear-filter-btn');
+    const printReportBtn = document.getElementById('print-report-btn');
+
     if (startFilter) {
       startFilter.addEventListener('change', () => {
         state.filterStartDate = startFilter.value || '';
@@ -646,14 +722,87 @@
         renderTransactions();
       });
     }
+    if (clearFilterBtn) {
+      clearFilterBtn.addEventListener('click', () => {
+        state.filterStartDate = '';
+        state.filterEndDate = '';
+        if (startFilter) startFilter.value = '';
+        if (endFilter) endFilter.value = '';
+        renderTransactions();
+      });
+    }
+    if (printReportBtn) {
+      printReportBtn.addEventListener('click', () => {
+        window.print();
+      });
+    }
+
+    const trialBtn = document.getElementById('start-trial-7d-btn');
+    if (trialBtn) {
+      trialBtn.addEventListener('click', () => {
+        submitCheckout({
+          mode: 'trial',
+          planName: 'Teste Grátis (7 Dias)',
+          isTrial: true
+        });
+      });
+    }
+
+    const copyPixBtn = document.getElementById('copy-pix-btn');
+    const pixInput = document.getElementById('pix-key-input');
+    if (copyPixBtn && pixInput) {
+      copyPixBtn.addEventListener('click', () => {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(pixInput.value).catch(() => {});
+        }
+        pixInput.select();
+        document.execCommand('copy');
+        alert('Chave Pix copiada: ' + pixInput.value);
+      });
+    }
+
+    const confirmCardBtn = document.getElementById('confirm-card-btn');
+    if (confirmCardBtn) {
+      confirmCardBtn.addEventListener('click', () => {
+        const selectedPlan = document.querySelector('input[name="plan"]:checked');
+        const planValue = selectedPlan ? selectedPlan.value : 'mensal';
+        const planName =
+          planValue === 'anual'
+            ? 'Plano Anual'
+            : planValue === 'trial_7_days'
+              ? 'Teste Grátis (7 Dias)'
+              : 'Plano Mensal';
+        submitCheckout({
+          mode: 'upgrade',
+          planName,
+          isTrial: planValue === 'trial_7_days'
+        });
+      });
+    }
   }
 
   function setupVoice() {
-    // Lógica adicional de voz, se houver
+    const startBtn = document.getElementById('start-record-btn');
+    const waves = document.getElementById('voice-waves');
+    if (!startBtn) return;
+
+    startBtn.addEventListener('click', () => {
+      state.isRecording = !state.isRecording;
+      if (waves) waves.classList.toggle('active', state.isRecording);
+      notifyUser(
+        state.isRecording
+          ? 'Ouvindo... clique novamente para parar.'
+          : 'Microfone pronto.'
+      );
+    });
   }
 
   document.addEventListener('DOMContentLoaded', () => {
     loadState();
+    const dateInput = document.getElementById('date');
+    if (dateInput && !dateInput.value) {
+      dateInput.value = todayISO();
+    }
     renderAuthVisibility();
     bindEvents();
     setupVoice();

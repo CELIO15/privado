@@ -582,3 +582,507 @@
     }
     return parseFloat(cleaned);
   }
+
+  const PT_NUMBER_WORDS = {
+    um: 1, uma: 1,
+    dois: 2, duas: 2,
+    tres: 3, três: 3,
+    quatro: 4,
+    cinco: 5,
+    seis: 6, meia: 6,
+    sete: 7,
+    oito: 8,
+    nove: 9,
+    dez: 10,
+    onze: 11,
+    doze: 12,
+    treze: 13,
+    quatorze: 14, catorze: 14,
+    quinze: 15,
+    dezesseis: 16, dezasseis: 16,
+    dezessete: 17, dezassete: 17,
+    dezoito: 18,
+    dezenove: 19, dezanove: 19,
+    vinte: 20,
+    trinta: 30,
+    quarenta: 40,
+    cinquenta: 50, cinquenta_e: 50,
+    sessenta: 60,
+    setenta: 70,
+    oitenta: 80,
+    noventa: 90,
+    cem: 100, cento: 100,
+    duzentos: 200, duzentas: 200,
+    trezentos: 300, trezentas: 300,
+    quatrocentos: 400, quatrocentas: 400,
+    quinhentos: 500, quinhentas: 500,
+    seiscentos: 600, seiscentas: 600,
+    setecentos: 700, setecentas: 700,
+    oitocentos: 800, oitocentas: 800,
+    novecentos: 900, novecentas: 900,
+    mil: 1000
+  };
+
+  function replacePortugueseNumberWords(inputText) {
+    const tokens = String(inputText || '').split(/(\s+|[.,!?;:])/);
+    const result = [];
+    let i = 0;
+
+    while (i < tokens.length) {
+      const token = tokens[i];
+      const lower = token.toLowerCase();
+
+      if (PT_NUMBER_WORDS[lower] !== undefined) {
+        let sum = 0;
+        let currentGroup = 0;
+        let consumedAny = false;
+        let j = i;
+
+        while (j < tokens.length) {
+          const t = tokens[j];
+          const l = t.toLowerCase();
+
+          if (/^\s+$/.test(t)) {
+            j += 1;
+            continue;
+          }
+          if (l === 'e') {
+            j += 1;
+            continue;
+          }
+
+          const val = PT_NUMBER_WORDS[l];
+          if (val === undefined) break;
+
+          consumedAny = true;
+          if (val === 1000) {
+            currentGroup = (currentGroup || 1) * 1000;
+            sum += currentGroup;
+            currentGroup = 0;
+          } else {
+            currentGroup += val;
+          }
+          j += 1;
+        }
+
+        if (consumedAny) {
+          const totalNumber = sum + currentGroup;
+          if (totalNumber > 0) {
+            result.push(String(totalNumber));
+            i = j;
+            continue;
+          }
+        }
+      }
+
+      result.push(token);
+      i += 1;
+    }
+
+    return result.join('');
+  }
+
+  function parseSpokenTransaction(transcript) {
+    const normalizedTranscript = replacePortugueseNumberWords(transcript);
+    const text = String(normalizedTranscript || '').toLowerCase().trim();
+
+    let type = 'expense';
+    if (/\b(entrada|recebi|receita|salario|salário|ganhei|pix recebido|cliente pagou)\b/i.test(text)) {
+      type = 'income';
+    } else if (/\b(investimento|investir|aporte|poupanca|poupança|acoes|ações|tesouro|cdb)\b/i.test(text)) {
+      type = 'investment';
+    }
+
+    let category = type === 'income' ? 'Salário' : 'Outros';
+    if (/\b(mercado|supermercado|restaurante|padaria|lanche|comida|ifood|acougue|açougue|feira)\b/i.test(text)) {
+      category = 'Alimentação';
+    } else if (/\b(aluguel|condominio|condomínio|luz|energia|agua|água|internet|moradia|gas|gás)\b/i.test(text)) {
+      category = 'Moradia';
+    } else if (/\b(gasolina|combustivel|combustível|uber|99|onibus|ônibus|metro|metrô|carro|oficina|estacionamento)\b/i.test(text)) {
+      category = 'Veículo';
+    } else if (/\b(farmacia|farmácia|medico|médico|saude|saúde|hospital|dentista|exame|remedio|remédio)\b/i.test(text)) {
+      category = 'Saúde';
+    } else if (/\b(salario|salário|pagamento|freela|freelancer|comissao|comissão)\b/i.test(text)) {
+      category = 'Salário';
+    } else if (/\b(investimento|investir|aporte|poupanca|poupança|reserva|cdb|acoes|ações)\b/i.test(text)) {
+      category = 'Investimentos';
+    }
+
+    let totalInstallments = 1;
+    const installmentsMatch = text.match(/\b(\d{1,2})\s*(?:x|vezes|parcelas?)\b/i);
+    if (installmentsMatch) {
+      const num = parseInt(installmentsMatch[1], 10);
+      if (Number.isFinite(num) && num > 1 && num <= 60) {
+        totalInstallments = num;
+      }
+    }
+
+    const textWithoutInstallments = text.replace(/\b\d{1,2}\s*(?:x|vezes|parcelas?)\b/gi, ' ');
+
+    let amount = 0;
+    const currencyMatch = textWithoutInstallments.match(/r\$\s*(\d+(?:[.,]\d{1,2})?)/i);
+    if (currencyMatch) {
+      amount = parseBRLNumber(currencyMatch[1]);
+    } else {
+      const wordAmountMatch = textWithoutInstallments.match(/(\d+(?:[.,]\d{1,2})?)\s*(?:reais|real|conto)\b/i);
+      if (wordAmountMatch) {
+        amount = parseBRLNumber(wordAmountMatch[1]);
+      } else {
+        const contextAmountMatch = textWithoutInstallments.match(/(?:custou|valor(?:\s+de)?|no\s+valor(?:\s+de)?|de|por)\s+(\d+(?:[.,]\d{1,2})?)\b/i);
+        if (contextAmountMatch) {
+          amount = parseBRLNumber(contextAmountMatch[1]);
+        } else {
+          const fallbackNumber = textWithoutInstallments.match(/\b(\d+(?:[.,]\d{1,2})?)\b/);
+          if (fallbackNumber) {
+            amount = parseBRLNumber(fallbackNumber[1]);
+          }
+        }
+      }
+    }
+
+    const cleanDesc = String(normalizedTranscript || '')
+      .replace(/r\$\s*\d+(?:[.,]\d{1,2})?/gi, '')
+      .replace(/\b\d+(?:[.,]\d{1,2})?\s*(?:reais|real|conto)\b/gi, '')
+      .replace(/\b\d{1,2}\s*(?:x|vezes|parcelas?)\b/gi, '')
+      .replace(/\b(custou|no valor de|valor de|valor|de|por|em)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const description = cleanDesc
+      ? cleanDesc.charAt(0).toUpperCase() + cleanDesc.slice(1)
+      : 'Lançamento por Voz';
+
+    return {
+      description,
+      amount: Number.isFinite(amount) && amount > 0 ? amount : 0,
+      date: todayISO(),
+      type,
+      category,
+      totalInstallments
+    };
+  }
+
+  function syncFormWithTransaction(txData) {
+    const descInput = document.getElementById('description');
+    const amountInput = document.getElementById('amount');
+    const dateInput = document.getElementById('date');
+    const typeSelect = document.getElementById('type');
+    const categorySelect = document.getElementById('category');
+    const installmentsInput = document.getElementById('installments');
+
+    if (descInput) descInput.value = txData.description;
+    if (amountInput && txData.amount > 0) amountInput.value = String(txData.amount);
+    if (dateInput) dateInput.value = txData.date || todayISO();
+    if (typeSelect) typeSelect.value = txData.type;
+    if (categorySelect && Array.from(categorySelect.options).some((opt) => opt.value === txData.category)) {
+      categorySelect.value = txData.category;
+    }
+    if (installmentsInput) installmentsInput.value = String(txData.totalInstallments || 1);
+  }
+
+  function resetTransactionFormAndVoiceBox(resultBox, transcriptEl) {
+    const txForm = document.getElementById('transaction-form');
+    if (txForm) txForm.reset();
+
+    const dateInput = document.getElementById('date');
+    if (dateInput) dateInput.value = todayISO();
+
+    if (resultBox) resultBox.style.display = 'none';
+    if (transcriptEl) transcriptEl.textContent = '';
+  }
+
+  function setupVoice() {
+    const recordBtn = document.getElementById('start-record-btn');
+    const wavesEl = document.getElementById('voice-waves');
+    const resultBox = document.getElementById('voice-result');
+    const transcriptEl = document.getElementById('voice-transcript');
+
+    if (!recordBtn) return;
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      recordBtn.addEventListener('click', () => {
+        notifyUser('Reconhecimento de voz não suportado neste navegador.');
+      });
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = 'pt-BR';
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+
+    function setRecordingState(active) {
+      state.isRecording = active;
+      recordBtn.classList.toggle('recording', active);
+      if (wavesEl) {
+        wavesEl.classList.toggle('active', active);
+      }
+    }
+
+    recordBtn.addEventListener('click', () => {
+      if (state.isRecording) {
+        recognition.stop();
+        return;
+      }
+      setRecordingState(true);
+      notifyUser('Ouvindo... fale seu lançamento.');
+      recognition.start();
+    });
+
+    recognition.onresult = (event) => {
+      const transcript = event.results[0][0].transcript;
+      if (resultBox && transcriptEl) {
+        resultBox.style.display = 'block';
+        transcriptEl.textContent = transcript;
+      }
+
+      const txData = parseSpokenTransaction(transcript);
+      syncFormWithTransaction(txData);
+
+      if (!txData.amount || txData.amount <= 0) {
+        notifyUser(`Ouvi "${transcript}", mas não identifiquei o valor. Complete-o para salvar.`);
+        return;
+      }
+
+      addTransaction(txData);
+      resetTransactionFormAndVoiceBox(resultBox, transcriptEl);
+
+      const parcelaTxt = txData.totalInstallments > 1 ? ` (${txData.totalInstallments}x)` : '';
+      notifyUser(`Lançado automaticamente: ${txData.description} — ${formatBRL(txData.amount)}${parcelaTxt} [${txData.category}]`);
+    };
+
+    recognition.onend = () => {
+      setRecordingState(false);
+    };
+
+    recognition.onerror = () => {
+      setRecordingState(false);
+      notifyUser('Não foi possível capturar o áudio.');
+    };
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '"');
+  }
+
+  function bindEvents() {
+    document.querySelectorAll('.nav-item[data-section]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        showSection(btn.dataset.section);
+      });
+    });
+
+    const toggleBalanceBtn = document.getElementById('toggle-balance-btn');
+    if (toggleBalanceBtn) {
+      toggleBalanceBtn.addEventListener('click', () => {
+        state.hideBalance = !state.hideBalance;
+        saveState();
+        renderDashboard();
+      });
+    }
+
+    const txForm = document.getElementById('transaction-form');
+    if (txForm) {
+      txForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const desc = document.getElementById('description').value.trim();
+        const amount = parseFloat(document.getElementById('amount').value);
+        const date = document.getElementById('date').value || todayISO();
+        const type = document.getElementById('type').value;
+        const category = document.getElementById('category').value;
+        const installmentsRaw = parseInt(document.getElementById('installments').value, 10);
+        const totalInstallments = Number.isFinite(installmentsRaw) && installmentsRaw > 1 ? installmentsRaw : 1;
+
+        if (!desc || !Number.isFinite(amount) || amount <= 0) return;
+
+        addTransaction({
+          description: desc,
+          amount,
+          date,
+          type,
+          category,
+          totalInstallments
+        });
+
+        txForm.reset();
+        const dateInput = document.getElementById('date');
+        if (dateInput) dateInput.value = todayISO();
+      });
+    }
+
+    const startFilter = document.getElementById('filter-start-date');
+    const endFilter = document.getElementById('filter-end-date');
+    const clearFilterBtn = document.getElementById('clear-filter-btn');
+    const printBtn = document.getElementById('print-report-btn');
+
+    if (startFilter) {
+      startFilter.addEventListener('change', () => {
+        state.filterStartDate = startFilter.value;
+        renderTransactions();
+      });
+    }
+    if (endFilter) {
+      endFilter.addEventListener('change', () => {
+        state.filterEndDate = endFilter.value;
+        renderTransactions();
+      });
+    }
+    if (clearFilterBtn) {
+      clearFilterBtn.addEventListener('click', () => {
+        state.filterStartDate = '';
+        state.filterEndDate = '';
+        if (startFilter) startFilter.value = '';
+        if (endFilter) endFilter.value = '';
+        renderTransactions();
+      });
+    }
+    if (printBtn) {
+      printBtn.addEventListener('click', () => window.print());
+    }
+
+    const goalForm = document.getElementById('goal-form');
+    if (goalForm) {
+      goalForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const title = document.getElementById('goal-title').value.trim();
+        const target = parseFloat(document.getElementById('goal-target').value);
+        if (!title || !Number.isFinite(target) || target <= 0) return;
+
+        state.goals.push({
+          id: String(Date.now()),
+          title,
+          target
+        });
+
+        saveState();
+        goalForm.reset();
+        renderGoals();
+        renderDashboard();
+      });
+    }
+
+    const trialBtn = document.getElementById('start-trial-7d-btn');
+    if (trialBtn) {
+      trialBtn.addEventListener('click', () => {
+        submitCheckout({
+          mode: 'trial',
+          planName: 'Teste Gratuito (7 dias)',
+          isTrial: true
+        });
+      });
+    }
+
+    const confirmCardBtn = document.getElementById('confirm-card-btn');
+    if (confirmCardBtn) {
+      confirmCardBtn.addEventListener('click', () => {
+        const selectedPlan = document.querySelector('input[name="plan"]:checked');
+        const planValue = selectedPlan ? selectedPlan.value : 'mensal';
+        submitCheckout({
+          mode: 'upgrade',
+          planName: planValue === 'anual' ? 'Plano Anual' : 'Plano Mensal',
+          isTrial: false
+        });
+      });
+    }
+
+    const copyPixBtn = document.getElementById('copy-pix-btn');
+    const pixInput = document.getElementById('pix-key-input');
+    if (copyPixBtn && pixInput) {
+      copyPixBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(pixInput.value);
+          alert('Chave Pix copiada!');
+        } catch {
+          pixInput.select();
+          document.execCommand('copy');
+          alert('Chave Pix copiada!');
+        }
+      });
+    }
+
+    const scanBtn = document.getElementById('scan-receipt-btn');
+    if (scanBtn) {
+      scanBtn.addEventListener('click', () => {
+        alert('Leitura de comprovante em breve.');
+      });
+    }
+
+    const showRegBtn = document.getElementById('show-register-btn');
+    const showLogBtn = document.getElementById('show-login-btn');
+    const logForm = document.getElementById('login-form');
+    const regForm = document.getElementById('register-form');
+
+    if (showRegBtn && logForm && regForm) {
+      showRegBtn.addEventListener('click', () => {
+        logForm.style.display = 'none';
+        regForm.style.display = 'block';
+      });
+    }
+    if (showLogBtn && logForm && regForm) {
+      showLogBtn.addEventListener('click', () => {
+        regForm.style.display = 'none';
+        logForm.style.display = 'block';
+      });
+    }
+    if (logForm) {
+      logForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const email = document.getElementById('login-email').value.trim();
+        state.session = { email, name: email.split('@')[0] || 'Usuário' };
+        saveState();
+        renderAuthVisibility();
+      });
+    }
+    if (regForm) {
+      regForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const name = document.getElementById('reg-name').value.trim();
+        const email = document.getElementById('reg-email').value.trim();
+        const phone = document.getElementById('reg-phone').value.trim();
+        state.session = { name, email, phone };
+        saveState();
+        renderAuthVisibility();
+        submitCheckout({
+          mode: 'trial',
+          planName: 'Teste Gratuito (7 dias)',
+          isTrial: true
+        });
+      });
+    }
+
+    const logoutBtn = document.getElementById('logout-btn');
+    if (logoutBtn) {
+      logoutBtn.addEventListener('click', () => {
+        state.session = null;
+        saveState();
+        renderAuthVisibility();
+      });
+    }
+  }
+
+  function renderAll() {
+    renderAuthVisibility();
+    renderDashboard();
+    renderTransactions();
+    renderInstallments();
+    renderGoals();
+    renderSubscriptionBanner();
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    loadState();
+    const dateInput = document.getElementById('date');
+    if (dateInput && !dateInput.value) {
+      dateInput.value = todayISO();
+    }
+    bindEvents();
+    setupVoice();
+    renderAll();
+    showSection(state.activeSection || 'dashboard-section');
+  });
+})();

@@ -675,6 +675,23 @@
 
   function parseVoiceCommand(rawTranscript) {
     const originalText = String(rawTranscript || '').trim();
+    const numberWords = {
+      uma: 1,
+      um: 1,
+      duas: 2,
+      dois: 2,
+      tres: 3,
+      quatro: 4,
+      cinco: 5,
+      seis: 6,
+      sete: 7,
+      oito: 8,
+      nove: 9,
+      dez: 10,
+      onze: 11,
+      doze: 12
+    };
+
     const normalized = originalText
       .toLowerCase()
       .normalize('NFD')
@@ -688,14 +705,27 @@
     }
 
     let totalInstallments = 1;
-    const installmentMatch =
-      normalized.match(/(?:em|parcelado\s+em|parcelas?\s+em|de)\s+(\d{1,2})\s*(?:x|vezes|parcelas?)\b/) ||
-      normalized.match(/\b(\d{1,2})\s*(?:x|vezes|parcelas?)\b/);
+    const installmentRegexNumeric =
+      /(?:em|parcelado\s+em|parcelas?\s+em|de)\s+(\d{1,2})\s*(?:x|vezes|parcelas?)\b|\b(\d{1,2})\s*(?:x|vezes|parcelas?)\b/;
+    const matchNumeric = normalized.match(installmentRegexNumeric);
 
-    if (installmentMatch) {
-      const parsedInst = parseInt(installmentMatch[1], 10);
+    if (matchNumeric) {
+      const parsedInst = parseInt(matchNumeric[1] || matchNumeric[2], 10);
       if (parsedInst >= 2 && parsedInst <= 72) {
         totalInstallments = parsedInst;
+      }
+    } else {
+      const wordKeys = Object.keys(numberWords).join('|');
+      const installmentRegexWords = new RegExp(
+        `(?:em|parcelado\\s+em|parcelas?\\s+em|de)\\s+(${wordKeys})\\s*(?:x|vezes|parcelas?)\\b|\\b(${wordKeys})\\s*(?:x|vezes|parcelas?)\\b`
+      );
+      const matchWords = normalized.match(installmentRegexWords);
+      if (matchWords) {
+        const word = matchWords[1] || matchWords[2];
+        const parsedWordInst = numberWords[word] || 1;
+        if (parsedWordInst >= 2 && parsedWordInst <= 72) {
+          totalInstallments = parsedWordInst;
+        }
       }
     }
 
@@ -712,7 +742,10 @@
     }
 
     let cleanedDesc = originalText
-      .replace(/\b(r\$|reais|real|de|em|no|na|nos|nas|por|para|parcelado|parcelas?|vezes|x)\b/gi, ' ')
+      .replace(/r\$/gi, ' ')
+      .replace(/\$/g, ' ')
+      .replace(/\b(cifrao|reais|real|de|em|no|na|nos|nas|por|para|parcelado|parcelas?|vezes|x)\b/gi, ' ')
+      .replace(/\b(uma|um|duas|dois|tr[eê]s|quatro|cinco|seis|sete|oito|nove|dez|onze|doze)\b/gi, ' ')
       .replace(/\b(comprei|gastei|paguei|lancamento|lancar|recebi|entrada|investi|investimento|aporte|no\s+estabelecimento|estabelecimento)\b/gi, ' ')
       .replace(/\d+(?:[.,]\d{1,2})?/g, ' ')
       .replace(/\s+/g, ' ')
@@ -821,7 +854,7 @@
     }
 
     notifyUser(
-      `Lançamento "${parsed.description}" (${formatBRL(parsed.amount)}) salvo e atualizado!`
+      `Lançamento "${parsed.description}" (${formatBRL(parsed.amount)}${parsed.totalInstallments > 1 ? ` em ${parsed.totalInstallments}x` : ''}) salvo e atualizado!`
     );
   }
 

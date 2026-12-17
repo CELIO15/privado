@@ -220,7 +220,10 @@
   }
 
   function notifyUser(message) {
-    const statusEl = document.getElementById('voice-status');
+    const statusEl =
+      document.getElementById('voice-status') ||
+      document.getElementById('scan-status') ||
+      document.getElementById('receipt-status');
     if (statusEl) {
       statusEl.textContent = message;
     }
@@ -868,6 +871,109 @@
     };
   }
 
+  function extractReceiptData(file, rawTextContent) {
+    const fileName = String(file?.name || 'comprovante').replace(/\.[^/.]+$/, '');
+    const cleanFileName = fileName.replace(/[_-]+/g, ' ').trim();
+    const combinedSource = [rawTextContent || '', cleanFileName].join(' ').trim();
+
+    const parsedBase = parseVoiceCommand(combinedSource);
+
+    let amount = parsedBase.amount;
+    if (!amount || amount <= 0) {
+      const amountCandidates = [
+        ...combinedSource.matchAll(
+          /(?:r\$\s*)?(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})|\d+(?:[.,]\d{1,2})?)/gi
+        )
+      ];
+      for (const m of amountCandidates) {
+        const candidateVal = parseCurrencyInput(m[1]);
+        if (candidateVal > 0 && candidateVal < 10000000) {
+          amount = candidateVal;
+          break;
+        }
+      }
+    }
+
+    if (!amount || amount <= 0) {
+      const formVals = getTransactionFormElements();
+      const manualAmt = parseCurrencyInput(formVals.amountInput?.value);
+      amount = manualAmt > 0 ? manualAmt : 10;
+    }
+
+    let description = parsedBase.description;
+    if (
+      !description ||
+      description === 'Compra por voz' ||
+      description === 'Entrada por voz' ||
+      description === 'Investimento por voz'
+    ) {
+      description = cleanFileName
+        ? cleanFileName.charAt(0).toUpperCase() + cleanFileName.slice(1)
+        : 'Comprovante escaneado';
+    }
+
+    const totalInstallments = Math.max(1, Number(parsedBase.totalInstallments) || 1);
+    const type = parsedBase.type || 'expense';
+    const date = todayISO();
+    const category = 'Outros';
+
+    return {
+      description,
+      amount,
+      type,
+      totalInstallments,
+      date,
+      category
+    };
+  }
+
+  async function readReceiptFileText(file) {
+    if (!file) return '';
+    const isTextLike =
+      file.type.startsWith('text/') ||
+      /\.(txt|csv|json|xml|html|htm|md)$/i.test(file.name || '');
+
+    if (isTextLike && typeof file.text === 'function') {
+      try {
+        return await file.text();
+      } catch (err) {
+        console.warn('[Meu Financeiro] Falha ao ler arquivo de texto do comprovante:', err);
+        return '';
+      }
+    }
+
+    const isImage =
+      (file.type && file.type.startsWith('image/')) ||
+      /\.(jpg|jpeg|png|webp|gif|bmp|heic|heif)$/i.test(file.name || '');
+
+    if (isImage && window.Tesseract && typeof window.Tesseract.recognize === 'function') {
+      try {
+        notifyUser(`Lendo texto da imagem "${file.name}"...`);
+        const ocrResult = await window.Tesseract.recognize(file, 'por');
+        return String(ocrResult?.data?.text || '').trim();
+      } catch (ocrErr) {
+        console.warn('[Meu Financeiro] OCR indisponível ou falhou, usando fallback:', ocrErr);
+        return '';
+      }
+    }
+
+    return '';
+  }
+
+  function getScanControls() {
+    const scanReceiptBtn =
+      document.getElementById('scan-receipt-btn') ||
+      document.querySelector('[data-action*="scan"], [id*="scan-receipt"], [id*="receipt-scan"]');
+
+    const fileInput =
+      document.getElementById('receipt-file-input') ||
+      document.querySelector(
+        'input[type="file"][id*="receipt"], input[type="file"][name*="receipt"], input[type="file"]'
+      );
+
+    return { scanReceiptBtn, fileInput };
+  }
+
   function getTransactionFormElements() {
     const txForm =
       document.getElementById('transaction-form') ||
@@ -1056,17 +1162,64 @@
       console.warn('[Meu Financeiro] Formulário #transaction-form não encontrado.');
     }
 
-    const scanReceiptBtn = document.getElementById('scan-receipt-btn');
+    const { scanReceiptBtn, fileInput } = getScanControls();
     if (scanReceiptBtn) {
-      scanReceiptBtn.addEventListener('click', () => {
-        const fileInput = document.getElementById('receipt-file-input');
-        const fileName = fileInput && fileInput.files && fileInput.files[0] ? fileInput.files[0].name : '';
-        notifyUser(
-          fileName
-            ? `Arquivo "${fileName}" selecionado — leitura automática em breve.`
-            : 'Selecione uma imagem ou PDF para escanear.'
-        );
+      scanReceiptBtn.addEventListener('click', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+
+        const currentControls = getScanControls();
+        const activeInput = currentControls.fileInput;
+        const file =
+          activeInput && activeInput.files && activeInput.files[0] ? activeInput.files[0] : null;
+
+        if (!file) {
+          notifyUser(
+            !activeInput
+              ? 'Erro: campo de seleção de arquivo (input[type="file"]) não encontrado na tela.'
+              : 'Selecione uma imagem, PDF ou arquivo de comprovante antes de escanear.'
+          );
+          return;
+        }
+
+        scanReceiptBtn.disabled = true;
+        notifyUser(`Escaneando "${file.name}" e enviando lançamento...`);
+
+        try {
+          const rawText = await readReceiptFileText(file);
+          const txData = extractReceiptData(file, rawText);
+
+          addTransaction(txData);
+
+          if (activeInput) {
+            activeInput.value = '';
+          }
+
+          const formEls = getTransactionFormElements();
+          if (formEls.txForm) {
+            formEls.txForm.reset();
+            if (formEls.dateInput) formEls.dateInput.value = todayISO();
+          }
+
+          if (txData.totalInstallments > 1) {
+            renderInstallments();
+            notifyUser(
+              `Comprovante lançado em ${txData.totalInstallments}x (${txData.description} · ${formatBRL(txData.amount)}). Pronto para o próximo!`
+            );
+          } else {
+            notifyUser(
+              `Comprovante lançado à vista (${txData.description} · ${formatBRL(txData.amount)}). Pronto para o próximo!`
+            );
+          }
+        } catch (err) {
+          console.error('[Meu Financeiro] Erro ao escanear comprovante:', err);
+          notifyUser(`Falha ao subir comprovante: ${err?.message || 'erro inesperado'}.`);
+        } finally {
+          scanReceiptBtn.disabled = false;
+        }
       });
+    } else {
+      console.warn('[Meu Financeiro] Botão de escanear comprovante não encontrado.');
     }
 
     const goalForm = document.getElementById('goal-form');
@@ -1204,7 +1357,8 @@
       navButtons: navButtons.length,
       hideBtn: Boolean(hideBtn),
       txForm: Boolean(txForm),
-      scanReceiptBtn: Boolean(scanReceiptBtn)
+      scanReceiptBtn: Boolean(scanReceiptBtn),
+      fileInput: Boolean(fileInput)
     });
   }
 

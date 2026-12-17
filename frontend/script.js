@@ -9,6 +9,8 @@
     hideBalance: 'mf_hide_balance_v1'
   };
 
+  const memoryStorage = new Map();
+
   let state = {
     session: null,
     transactions: [],
@@ -20,6 +22,30 @@
     filterEndDate: '',
     isRecording: false
   };
+
+  function safeStorageGet(key) {
+    try {
+      return window.localStorage.getItem(key);
+    } catch (_) {
+      return memoryStorage.has(key) ? memoryStorage.get(key) : null;
+    }
+  }
+
+  function safeStorageSet(key, value) {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch (_) {
+      memoryStorage.set(key, value);
+    }
+  }
+
+  function safeStorageRemove(key) {
+    try {
+      window.localStorage.removeItem(key);
+    } catch (_) {
+      memoryStorage.delete(key);
+    }
+  }
 
   function escapeHtml(value) {
     return String(value ?? '')
@@ -46,7 +72,11 @@
   }
 
   function todayISO() {
-    return new Date().toISOString().slice(0, 10);
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
   }
 
   function addMonthsISO(isoDate, monthsToAdd) {
@@ -69,11 +99,11 @@
 
   function loadState() {
     try {
-      const rawSession = localStorage.getItem(STORAGE_KEYS.session);
-      const rawTx = localStorage.getItem(STORAGE_KEYS.transactions);
-      const rawGoals = localStorage.getItem(STORAGE_KEYS.goals);
-      const rawSub = localStorage.getItem(STORAGE_KEYS.subscription);
-      const rawHide = localStorage.getItem(STORAGE_KEYS.hideBalance);
+      const rawSession = safeStorageGet(STORAGE_KEYS.session);
+      const rawTx = safeStorageGet(STORAGE_KEYS.transactions);
+      const rawGoals = safeStorageGet(STORAGE_KEYS.goals);
+      const rawSub = safeStorageGet(STORAGE_KEYS.subscription);
+      const rawHide = safeStorageGet(STORAGE_KEYS.hideBalance);
 
       state.session = rawSession ? JSON.parse(rawSession) : null;
       state.transactions = rawTx ? JSON.parse(rawTx) : [];
@@ -85,24 +115,26 @@
       if (!Array.isArray(state.goals)) state.goals = [];
     } catch (err) {
       console.error('Erro ao carregar dados locais:', err);
+      state.transactions = [];
+      state.goals = [];
     }
   }
 
   function saveState() {
     try {
       if (state.session) {
-        localStorage.setItem(STORAGE_KEYS.session, JSON.stringify(state.session));
+        safeStorageSet(STORAGE_KEYS.session, JSON.stringify(state.session));
       } else {
-        localStorage.removeItem(STORAGE_KEYS.session);
+        safeStorageRemove(STORAGE_KEYS.session);
       }
-      localStorage.setItem(STORAGE_KEYS.transactions, JSON.stringify(state.transactions));
-      localStorage.setItem(STORAGE_KEYS.goals, JSON.stringify(state.goals));
+      safeStorageSet(STORAGE_KEYS.transactions, JSON.stringify(state.transactions));
+      safeStorageSet(STORAGE_KEYS.goals, JSON.stringify(state.goals));
       if (state.subscription) {
-        localStorage.setItem(STORAGE_KEYS.subscription, JSON.stringify(state.subscription));
+        safeStorageSet(STORAGE_KEYS.subscription, JSON.stringify(state.subscription));
       } else {
-        localStorage.removeItem(STORAGE_KEYS.subscription);
+        safeStorageRemove(STORAGE_KEYS.subscription);
       }
-      localStorage.setItem(STORAGE_KEYS.hideBalance, String(state.hideBalance));
+      safeStorageSet(STORAGE_KEYS.hideBalance, String(state.hideBalance));
     } catch (err) {
       console.error('Erro ao salvar dados locais:', err);
     }
@@ -208,13 +240,7 @@
     btn.classList.toggle('is-hidden', Boolean(state.hideBalance));
     btn.setAttribute('aria-pressed', String(Boolean(state.hideBalance)));
     btn.title = state.hideBalance ? 'Mostrar saldo' : 'Ocultar saldo';
-
-    const icon = btn.querySelector('i, svg, span');
-    if (icon) {
-      icon.textContent = state.hideBalance ? '🙈' : '👁️';
-    } else {
-      btn.textContent = state.hideBalance ? '🙈' : '👁️';
-    }
+    btn.textContent = state.hideBalance ? '🙈' : '👁️';
   }
 
   function renderBalanceChart() {
@@ -263,12 +289,11 @@
     });
 
     const polylinePoints = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
-
     const zeroY = padTop + ((maxVal - 0) / range) * plotH;
     const areaPath =
       coords.length > 1
         ? `M ${coords[0].x.toFixed(1)} ${zeroY.toFixed(1)} L ${coords
-            .map((c) => `${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
+            .map((c) => `${c.x.toFixed(1)}${c.y.toFixed(1)}`)
             .join(' L ')} L ${coords[coords.length - 1].x.toFixed(1)} ${zeroY.toFixed(1)} Z`
         : '';
 
@@ -475,7 +500,9 @@
         deleteTransactionById(btn.dataset.id);
       });
     });
-  }function renderGoals() {
+  }
+
+  function renderGoals() {
     const grid = document.getElementById('goals-list');
     if (!grid) return;
 
@@ -515,9 +542,7 @@
     } else {
       bannerText.textContent = 'Teste grátis de 7 dias disponível para ativação.';
     }
-  }
-
-  async function submitCheckout({ mode, planName, isTrial }) {
+  }async function submitCheckout({ mode, planName, isTrial }) {
     const emailInput = document.getElementById('login-email') || document.getElementById('reg-email');
     const phoneInput = document.getElementById('reg-phone');
     const nameInput = document.getElementById('reg-name');
@@ -564,7 +589,7 @@
       };
       saveState();
       renderSubscriptionBanner();
-      alert('Registro salvo localmente (servidor offline ou sem resposta).');
+      alert('Registro salvo localmente.');
     }
   }
 
@@ -572,7 +597,7 @@
     const totalInstallments = Math.max(1, parseInt(txData.totalInstallments, 10) || 1);
     const baseDate = txData.date || todayISO();
     const baseAmount = Number(txData.amount) || 0;
-    const baseId = String(Date.now());
+    const baseId = `${Date.now()}_${Math.floor(Math.random() * 1000)}`;
 
     if (totalInstallments > 1) {
       const groupId = `grp_${baseId}`;
@@ -651,6 +676,55 @@
       });
     });
 
+    const logoutBtn = document.getElementById('logout-btn');
+    if (logoutBtn) {
+      logoutBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        state.session = null;
+        saveState();
+        showSection('dashboard-section');
+        notifyUser('Sessão encerrada.');
+      });
+    }
+
+    const showRegisterBtn = document.getElementById('show-register-btn');
+    const showLoginBtn = document.getElementById('show-login-btn');
+    const loginForm = document.getElementById('login-form');
+    const registerForm = document.getElementById('register-form');
+
+    if (showRegisterBtn && loginForm && registerForm) {
+      showRegisterBtn.addEventListener('click', () => {
+        loginForm.style.display = 'none';
+        registerForm.style.display = 'block';
+      });
+    }
+    if (showLoginBtn && loginForm && registerForm) {
+      showLoginBtn.addEventListener('click', () => {
+        registerForm.style.display = 'none';
+        loginForm.style.display = 'block';
+      });
+    }
+    if (loginForm) {
+      loginForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const emailVal = (document.getElementById('login-email')?.value || '').trim();
+        state.session = { email: emailVal || 'usuario@local.app' };
+        saveState();
+        renderAuthVisibility();
+      });
+    }
+    if (registerForm) {
+      registerForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const nameVal = (document.getElementById('reg-name')?.value || '').trim();
+        const emailVal = (document.getElementById('reg-email')?.value || '').trim();
+        const phoneVal = (document.getElementById('reg-phone')?.value || '').trim();
+        state.session = { name: nameVal || 'Usuário', email: emailVal, phone: phoneVal };
+        saveState();
+        renderAuthVisibility();
+      });
+    }
+
     const txForm = document.getElementById('transaction-form');
     if (txForm) {
       txForm.addEventListener('submit', (e) => {
@@ -677,6 +751,20 @@
         addTransaction({ description, amount, date, type, category, totalInstallments });
         txForm.reset();
         if (dateInput) dateInput.value = todayISO();
+        notifyUser(`Lançamento "${description}" adicionado.`);
+      });
+    }
+
+    const scanReceiptBtn = document.getElementById('scan-receipt-btn');
+    if (scanReceiptBtn) {
+      scanReceiptBtn.addEventListener('click', () => {
+        const fileInput = document.getElementById('receipt-file-input');
+        const fileName = fileInput && fileInput.files && fileInput.files[0] ? fileInput.files[0].name : '';
+        notifyUser(
+          fileName
+            ? `Arquivo "${fileName}" selecionado — leitura automática em breve.`
+            : 'Selecione uma imagem ou PDF para escanear.'
+        );
       });
     }
 
@@ -696,7 +784,7 @@
         }
 
         state.goals.push({
-          id: String(Date.now()),
+          id: `${Date.now()}_${Math.floor(Math.random() * 1000)}`,
           title,
           target
         });
@@ -739,6 +827,32 @@
       });
     }
 
+    const openCheckoutBtn = document.getElementById('open-checkout-btn');
+    const checkoutPanel = document.getElementById('checkout-panel');
+    const selectPixBtn = document.getElementById('select-pix-btn');
+    const selectCardBtn = document.getElementById('select-card-btn');
+    const pixBox = document.getElementById('pix-payment-box');
+    const cardBox = document.getElementById('card-payment-box');
+
+    if (openCheckoutBtn && checkoutPanel) {
+      openCheckoutBtn.addEventListener('click', () => {
+        checkoutPanel.style.display = 'block';
+        checkoutPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    }
+    if (selectPixBtn && pixBox && cardBox) {
+      selectPixBtn.addEventListener('click', () => {
+        pixBox.style.display = 'block';
+        cardBox.style.display = 'none';
+      });
+    }
+    if (selectCardBtn && pixBox && cardBox) {
+      selectCardBtn.addEventListener('click', () => {
+        cardBox.style.display = 'block';
+        pixBox.style.display = 'none';
+      });
+    }
+
     const trialBtn = document.getElementById('start-trial-7d-btn');
     if (trialBtn) {
       trialBtn.addEventListener('click', () => {
@@ -758,7 +872,9 @@
           navigator.clipboard.writeText(pixInput.value).catch(() => {});
         }
         pixInput.select();
-        document.execCommand('copy');
+        try {
+          document.execCommand('copy');
+        } catch (_) {}
         alert('Chave Pix copiada: ' + pixInput.value);
       });
     }
@@ -799,17 +915,27 @@
     });
   }
 
-  document.addEventListener('DOMContentLoaded', () => {
-    loadState();
-    const dateInput = document.getElementById('date');
-    if (dateInput && !dateInput.value) {
-      dateInput.value = todayISO();
+  function initApp() {
+    try {
+      loadState();
+      const dateInput = document.getElementById('date');
+      if (dateInput && !dateInput.value) {
+        dateInput.value = todayISO();
+      }
+      renderAuthVisibility();
+      bindEvents();
+      setupVoice();
+      renderAll();
+      showSection(state.activeSection || 'dashboard-section');
+      toggleHideBalanceVisual();
+    } catch (err) {
+      console.error('Erro na inicialização do app:', err);
     }
-    renderAuthVisibility();
-    bindEvents();
-    setupVoice();
-    renderAll();
-    showSection(state.activeSection || 'dashboard-section');
-    toggleHideBalanceVisual();
-  });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initApp);
+  } else {
+    initApp();
+  }
 })();

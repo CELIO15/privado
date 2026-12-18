@@ -12,14 +12,13 @@
     subscription: null,
     hideBalance: false,
     activeSection: 'dashboard-section',
-    monthlyLimit: 5000,
+    monthlyLimit: null, // Editável por cada usuário (sem valor pré-definido)
     filterStartDate: '',
     filterEndDate: '',
     isRecording: false,
     transactions: [],
     goals: [
-      { id: 'g1', title: 'Reserva de Emergência', target: 10000 },
-      { id: 'g2', title: 'Teto de Gastos Mensal', target: 5000 }
+      { id: 'g1', title: 'Reserva de Emergência', target: 10000 }
     ]
   };
 
@@ -210,7 +209,6 @@
     }
   }
 
-  // Exibe um aviso curto (ex: "Lendo comprovante...") e depois volta para a chamada de ação do microfone
   function notifyUser(message, autoResetMs = 3500) {
     const statusEl =
       document.getElementById('voice-status') ||
@@ -310,7 +308,78 @@
     return { income, expense, investment, balance };
   }
 
-  // Gráfico de Evolução do Saldo em degradê azul
+  // Cria controle inline para o usuário editar a receita de referência mensal
+  function ensureEditableMonthlyLimitControl() {
+    const alertMsg = document.getElementById('monthly-alert-message');
+    if (!alertMsg) return;
+
+    let wrapper = document.getElementById('editable-monthly-limit-wrap');
+    if (!wrapper) {
+      wrapper = document.createElement('div');
+      wrapper.id = 'editable-monthly-limit-wrap';
+      wrapper.style.cssText =
+        'display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px;';
+
+      wrapper.innerHTML = `
+        <input
+          id="monthly-limit-input"
+          type="text"
+          inputmode="decimal"
+          placeholder="Definir receita mensal (ex: 5000)"
+          style="flex: 1; min-width: 170px; max-width: 240px; padding: 6px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(15,23,42,0.55); color: #f8fafc; font-size: 0.85rem;"
+        />
+        <button
+          id="save-monthly-limit-btn"
+          type="button"
+          style="padding: 6px 12px; border-radius: 8px; border: none; background: #2563eb; color: #fff; font-size: 0.82rem; font-weight: 600; cursor: pointer;"
+        >
+          Salvar receita
+        </button>
+      `;
+
+      alertMsg.insertAdjacentElement('afterend', wrapper);
+
+      const inputEl = document.getElementById('monthly-limit-input');
+      const saveBtn = document.getElementById('save-monthly-limit-btn');
+
+      const handleSaveLimit = () => {
+        const parsed = parseCurrencyInput(inputEl ? inputEl.value : '');
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          state.monthlyLimit = null;
+          if (inputEl) inputEl.value = '';
+          notifyUser('Receita de referência removida.', 2500);
+        } else {
+          state.monthlyLimit = Number(parsed.toFixed(2));
+          if (inputEl) inputEl.value = state.monthlyLimit.toFixed(2).replace('.', ',');
+          notifyUser('Receita de referência salva!', 2500);
+        }
+        saveState();
+        renderDashboard();
+      };
+
+      if (saveBtn) {
+        saveBtn.addEventListener('click', handleSaveLimit);
+      }
+      if (inputEl) {
+        inputEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            handleSaveLimit();
+          }
+        });
+      }
+    }
+
+    const inputEl = document.getElementById('monthly-limit-input');
+    if (inputEl && document.activeElement !== inputEl) {
+      inputEl.value =
+        state.monthlyLimit && Number(state.monthlyLimit) > 0
+          ? Number(state.monthlyLimit).toFixed(2).replace('.', ',')
+          : '';
+    }
+  }
+
+  // Gráfico de Evolução do Saldo com degradê azul mais marcante
   function renderBalanceEvolutionChart() {
     const container = document.getElementById('balance-evolution-chart');
     if (!container) return;
@@ -333,7 +402,6 @@
       points.push({ label, value: Number(running.toFixed(2)) });
     }
 
-    // Se houver poucos pontos, duplica o último para manter o degradê elegante
     if (points.length === 1) {
       points.push({ label: 'Hoje', value: 0 });
     }
@@ -386,7 +454,7 @@
     const dotsSvg = coords
       .map(
         (c) =>
-          `<circle cx="${c.x}" cy="${c.y}" r="${c === lastPt ? 4.5 : 3}" fill="#60a5fa" stroke="#0f172a" stroke-width="1.5" />`
+          `<circle cx="${c.x}" cy="${c.y}" r="${c === lastPt ? 5 : 3.2}" fill="#93c5fd" stroke="#0f172a" stroke-width="1.6" />`
       )
       .join('');
 
@@ -394,12 +462,13 @@
       <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" preserveAspectRatio="none" style="display: block; overflow: visible;">
         <defs>
           <linearGradient id="blueAreaGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.48" />
-            <stop offset="55%" stop-color="#1d4ed8" stop-opacity="0.20" />
+            <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.72" />
+            <stop offset="45%" stop-color="#2563eb" stop-opacity="0.38" />
+            <stop offset="80%" stop-color="#1d4ed8" stop-opacity="0.16" />
             <stop offset="100%" stop-color="#0f172a" stop-opacity="0.02" />
           </linearGradient>
           <linearGradient id="blueLineGrad" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stop-color="#60a5fa" />
+            <stop offset="0%" stop-color="#38bdf8" />
             <stop offset="50%" stop-color="#3b82f6" />
             <stop offset="100%" stop-color="#93c5fd" />
           </linearGradient>
@@ -409,7 +478,7 @@
         <line x1="${padX}" y1="${baselineY}" x2="${width - padX}" y2="${baselineY}" stroke="rgba(148,163,184,0.22)" />
 
         <path d="${areaPath}" fill="url(#blueAreaGrad)" />
-        <path d="${linePath}" fill="none" stroke="url(#blueLineGrad)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="${linePath}" fill="none" stroke="url(#blueLineGrad)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
 
         ${dotsSvg}
 
@@ -436,9 +505,13 @@
     if (expenseEl) expenseEl.textContent = mask(expense);
     if (investmentEl) investmentEl.textContent = mask(investment);
 
-    // Controle de consumo baseado apenas na receita de referência (ou limite mensal configurado)
-    const referenceBase = income > 0 ? income : Number(state.monthlyLimit) || 5000;
-    const pct = Math.min(100, Math.max(0, Math.round((expense / Math.max(1, referenceBase)) * 100)));
+    // Controle de consumo baseado apenas na receita editável pelo usuário
+    const userLimit = Number(state.monthlyLimit) > 0 ? Number(state.monthlyLimit) : 0;
+    const referenceBase = userLimit;
+    const pct =
+      referenceBase > 0
+        ? Math.min(100, Math.max(0, Math.round((expense / referenceBase) * 100)))
+        : 0;
 
     const limitBar = document.getElementById('monthly-consumption-bar');
     const limitLabel = document.getElementById('monthly-consumption-label');
@@ -446,20 +519,27 @@
 
     if (limitBar) limitBar.style.width = `${pct}%`;
     if (limitLabel) {
-      limitLabel.textContent = state.hideBalance
-        ? '••% da receita'
-        : `${pct}% da receita (${formatBRL(referenceBase)})`;
+      if (state.hideBalance) {
+        limitLabel.textContent = '••% da receita';
+      } else if (referenceBase > 0) {
+        limitLabel.textContent = `${pct}% de ${formatBRL(referenceBase)}`;
+      } else {
+        limitLabel.textContent = 'Defina sua receita mensal';
+      }
     }
     if (alertMsg) {
       if (state.hideBalance) {
         alertMsg.textContent = 'Valores ocultos no modo privacidade.';
+      } else if (referenceBase <= 0) {
+        alertMsg.textContent = 'Informe abaixo a sua receita mensal para acompanhar o consumo.';
       } else if (expense > referenceBase) {
-        alertMsg.textContent = `Atenção: consumo acima da receita de referência (${formatBRL(referenceBase)}).`;
+        alertMsg.textContent = `Atenção: consumo acima da sua receita (${formatBRL(referenceBase)}).`;
       } else {
-        alertMsg.textContent = `Referência mensal: ${formatBRL(referenceBase)}.`;
+        alertMsg.textContent = `Receita de referência: ${formatBRL(referenceBase)}.`;
       }
     }
 
+    ensureEditableMonthlyLimitControl();
     renderBalanceEvolutionChart();
   }
 
@@ -483,6 +563,16 @@
       return;
     }
 
+    const trashIconSvg = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polyline points="3 6 5 6 21 6"></polyline>
+        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+        <path d="M10 11v6"></path>
+        <path d="M14 11v6"></path>
+        <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+      </svg>
+    `;
+
     tbody.innerHTML = filtered
       .map((tx) => {
         const isIncome = tx.type === 'income';
@@ -504,7 +594,14 @@
             <td>${typeLabel}</td>
             <td style="color: ${color}; font-weight: 700; white-space: nowrap;">${amountText}</td>
             <td class="no-print">
-              <button type="button" class="delete-tx-btn" data-delete-id="${escapeHtml(tx.id)}" title="Excluir lançamento" style="background: transparent; border: none; color: #9ca3af; cursor: pointer; font-size: 1rem; padding: 4px 6px;">✕</button>
+              <button
+                type="button"
+                class="delete-tx-btn"
+                data-delete-id="${escapeHtml(tx.id)}"
+                title="Excluir lançamento"
+                aria-label="Excluir lançamento"
+                style="background: transparent; border: none; color: #94a3b8; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 5px; border-radius: 6px;"
+              >${trashIconSvg}</button>
             </td>
           </tr>
         `;

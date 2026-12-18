@@ -5,20 +5,21 @@
   const GEMINI_KEY_STORAGE = 'meu_financeiro_gemini_key_v1';
   const MAX_IMAGE_SIDE = 960;
   const JPEG_QUALITY = 0.68;
+  const VOICE_CTA_TEXT = 'Toque no microfone e fale seus valores';
 
   const defaultState = {
     session: null,
     subscription: null,
     hideBalance: false,
     activeSection: 'dashboard-section',
-    monthlyLimit: 3500,
+    monthlyLimit: 5000,
     filterStartDate: '',
     filterEndDate: '',
     isRecording: false,
     transactions: [],
     goals: [
       { id: 'g1', title: 'Reserva de Emergência', target: 10000 },
-      { id: 'g2', title: 'Teto de Gastos Mensal', target: 3500 }
+      { id: 'g2', title: 'Teto de Gastos Mensal', target: 5000 }
     ]
   };
 
@@ -31,6 +32,7 @@
   let isProcessingReceipt = false;
   let lastReceiptSignature = '';
   let lastReceiptTimestamp = 0;
+  let voiceStatusTimer = null;
 
   function getGeminiApiKey() {
     if (
@@ -190,26 +192,46 @@
       .replace(/'/g, '&#39;');
   }
 
-  function notifyUser(message) {
+  function resetVoicePrompt() {
+    if (voiceStatusTimer) {
+      clearTimeout(voiceStatusTimer);
+      voiceStatusTimer = null;
+    }
+    const promptEl =
+      document.getElementById('voice-status') ||
+      document.getElementById('voice-prompt') ||
+      document.querySelector('[data-role="voice-prompt"]');
+    if (promptEl) {
+      promptEl.textContent = VOICE_CTA_TEXT;
+    }
+    const resultBox = document.getElementById('voice-result');
+    if (resultBox) {
+      resultBox.style.display = 'none';
+    }
+  }
+
+  // Exibe um aviso curto (ex: "Lendo comprovante...") e depois volta para a chamada de ação do microfone
+  function notifyUser(message, autoResetMs = 3500) {
     const statusEl =
       document.getElementById('voice-status') ||
       document.getElementById('voice-prompt') ||
       document.getElementById('status-message') ||
       document.querySelector('[data-role="voice-status"]');
+
+    if (voiceStatusTimer) {
+      clearTimeout(voiceStatusTimer);
+      voiceStatusTimer = null;
+    }
+
     if (statusEl) {
       statusEl.textContent = message;
+      if (autoResetMs > 0) {
+        voiceStatusTimer = setTimeout(() => {
+          resetVoicePrompt();
+        }, autoResetMs);
+      }
     }
     console.log('[Meu Financeiro]', message);
-  }
-
-  function resetVoicePrompt() {
-    const promptEl =
-      document.getElementById('voice-prompt') ||
-      document.getElementById('voice-status') ||
-      document.querySelector('[data-role="voice-prompt"]');
-    if (promptEl) {
-      promptEl.textContent = 'Microfone pronto.';
-    }
   }
 
   function getHideBalanceButton() {
@@ -288,6 +310,118 @@
     return { income, expense, investment, balance };
   }
 
+  // Gráfico de Evolução do Saldo em degradê azul
+  function renderBalanceEvolutionChart() {
+    const container = document.getElementById('balance-evolution-chart');
+    if (!container) return;
+
+    const sorted = [...state.transactions].sort((a, b) =>
+      String(a.date || '').localeCompare(String(b.date || ''))
+    );
+
+    const points = [{ label: 'Início', value: 0 }];
+    let running = 0;
+    for (const tx of sorted) {
+      const amt = Number(tx.amount) || 0;
+      if (tx.type === 'income') {
+        running += amt;
+      } else {
+        running -= amt;
+      }
+      const d = String(tx.date || '').slice(5, 10);
+      const label = d ? `${d.slice(3, 5)}/${d.slice(0, 2)}` : '';
+      points.push({ label, value: Number(running.toFixed(2)) });
+    }
+
+    // Se houver poucos pontos, duplica o último para manter o degradê elegante
+    if (points.length === 1) {
+      points.push({ label: 'Hoje', value: 0 });
+    }
+
+    const width = 680;
+    const height = 195;
+    const padX = 36;
+    const padTop = 22;
+    const padBottom = 30;
+    const innerW = width - padX * 2;
+    const innerH = height - padTop - padBottom;
+
+    const values = points.map((p) => p.value);
+    let minVal = Math.min(...values, 0);
+    let maxVal = Math.max(...values, 0);
+    if (minVal === maxVal) {
+      maxVal = minVal + 100;
+    }
+    const range = maxVal - minVal;
+
+    const coords = points.map((p, idx) => {
+      const x = padX + (idx / Math.max(1, points.length - 1)) * innerW;
+      const y = padTop + (1 - (p.value - minVal) / range) * innerH;
+      return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), ...p };
+    });
+
+    const linePath = coords
+      .map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x} ${c.y}`)
+      .join(' ');
+
+    const baselineY = padTop + innerH;
+    const areaPath =
+      `${linePath} L ${coords[coords.length - 1].x} ${baselineY} ` +
+      `L ${coords[0].x} ${baselineY} Z`;
+
+    const lastPt = coords[coords.length - 1];
+    const maxLabel = state.hideBalance ? 'R$ ••••' : formatBRL(maxVal);
+    const minLabel = state.hideBalance ? 'R$ ••••' : formatBRL(minVal);
+    const lastLabel = state.hideBalance ? 'R$ ••••' : formatBRL(lastPt.value);
+
+    const step = Math.max(1, Math.ceil(coords.length / 6));
+    const xLabelsSvg = coords
+      .filter((_, idx) => idx === 0 || idx === coords.length - 1 || idx % step === 0)
+      .map(
+        (c) =>
+          `<text x="${c.x}" y="${height - 8}" text-anchor="middle" fill="#94a3b8" font-size="11">${escapeHtml(c.label)}</text>`
+      )
+      .join('');
+
+    const dotsSvg = coords
+      .map(
+        (c) =>
+          `<circle cx="${c.x}" cy="${c.y}" r="${c === lastPt ? 4.5 : 3}" fill="#60a5fa" stroke="#0f172a" stroke-width="1.5" />`
+      )
+      .join('');
+
+    container.innerHTML = `
+      <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" preserveAspectRatio="none" style="display: block; overflow: visible;">
+        <defs>
+          <linearGradient id="blueAreaGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.48" />
+            <stop offset="55%" stop-color="#1d4ed8" stop-opacity="0.20" />
+            <stop offset="100%" stop-color="#0f172a" stop-opacity="0.02" />
+          </linearGradient>
+          <linearGradient id="blueLineGrad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#60a5fa" />
+            <stop offset="50%" stop-color="#3b82f6" />
+            <stop offset="100%" stop-color="#93c5fd" />
+          </linearGradient>
+        </defs>
+
+        <line x1="${padX}" y1="${padTop}" x2="${width - padX}" y2="${padTop}" stroke="rgba(148,163,184,0.16)" stroke-dasharray="4 4" />
+        <line x1="${padX}" y1="${baselineY}" x2="${width - padX}" y2="${baselineY}" stroke="rgba(148,163,184,0.22)" />
+
+        <path d="${areaPath}" fill="url(#blueAreaGrad)" />
+        <path d="${linePath}" fill="none" stroke="url(#blueLineGrad)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+
+        ${dotsSvg}
+
+        <text x="${padX}" y="${padTop - 6}" fill="#94a3b8" font-size="11">${escapeHtml(maxLabel)}</text>
+        <text x="${padX}" y="${baselineY - 6}" fill="#94a3b8" font-size="11">${escapeHtml(minLabel)}</text>
+        <text x="${width - padX}" y="${padTop - 6}" text-anchor="end" fill="#93c5fd" font-size="11" font-weight="700">Atual: ${escapeHtml(lastLabel)}</text>
+
+        ${xLabelsSvg}
+      </svg>
+    `;
+  }
+
   function renderDashboard() {
     const { income, expense, investment, balance } = computeSummary();
     const mask = (val) => (state.hideBalance ? 'R$ ••••' : formatBRL(val));
@@ -302,8 +436,10 @@
     if (expenseEl) expenseEl.textContent = mask(expense);
     if (investmentEl) investmentEl.textContent = mask(investment);
 
-    const limit = Number(state.monthlyLimit) || 3500;
-    const pct = Math.min(100, Math.max(0, Math.round((expense / Math.max(1, limit)) * 100)));
+    // Controle de consumo baseado apenas na receita de referência (ou limite mensal configurado)
+    const referenceBase = income > 0 ? income : Number(state.monthlyLimit) || 5000;
+    const pct = Math.min(100, Math.max(0, Math.round((expense / Math.max(1, referenceBase)) * 100)));
+
     const limitBar = document.getElementById('monthly-consumption-bar');
     const limitLabel = document.getElementById('monthly-consumption-label');
     const alertMsg = document.getElementById('monthly-alert-message');
@@ -311,18 +447,20 @@
     if (limitBar) limitBar.style.width = `${pct}%`;
     if (limitLabel) {
       limitLabel.textContent = state.hideBalance
-        ? `••% do limite (${mask(limit)})`
-        : `${pct}% de ${formatBRL(limit)} (${formatBRL(expense)} gastos)`;
+        ? '••% da receita'
+        : `${pct}% da receita (${formatBRL(referenceBase)})`;
     }
     if (alertMsg) {
       if (state.hideBalance) {
         alertMsg.textContent = 'Valores ocultos no modo privacidade.';
-      } else if (expense > limit) {
-        alertMsg.textContent = `Atenção: suas saídas (${formatBRL(expense)}) ultrapassaram o limite mensal de ${formatBRL(limit)}.`;
+      } else if (expense > referenceBase) {
+        alertMsg.textContent = `Atenção: consumo acima da receita de referência (${formatBRL(referenceBase)}).`;
       } else {
-        alertMsg.textContent = `Você utilizou ${pct}% do limite mensal de ${formatBRL(limit)}.`;
+        alertMsg.textContent = `Referência mensal: ${formatBRL(referenceBase)}.`;
       }
     }
+
+    renderBalanceEvolutionChart();
   }
 
   function getFilteredTransactions() {
@@ -1108,16 +1246,14 @@
   async function handleReceiptFile(file) {
     if (!file || isProcessingReceipt) return;
     isProcessingReceipt = true;
-    notifyUser('Lendo comprovante...');
+    notifyUser('Lendo comprovante...', 0);
 
     try {
       const parsed = await extractReceiptWithAI(file);
       const safeAmount = sanitizeReceiptAmount(parsed && parsed.amount);
 
       if (safeAmount === null || safeAmount <= 0) {
-        notifyUser(
-          'Não foi possível identificar o valor total no comprovante. Preencha o valor manualmente no formulário.'
-        );
+        notifyUser('Não foi possível ler o valor. Preencha manualmente.', 4000);
         return;
       }
 
@@ -1152,23 +1288,14 @@
       });
 
       if (!created.length) {
-        notifyUser(
-          `Lançamento duplicado ignorado para ${finalDescription} (${formatBRL(safeAmount)}).`
-        );
+        notifyUser('Lançamento já registrado.', 2500);
         return;
       }
 
-      const instInfo =
-        finalInstallments > 1
-          ? ` em ${finalInstallments}x (total de ${formatBRL(safeAmount)})`
-          : ` à vista (${formatBRL(safeAmount)})`;
-
-      notifyUser(
-        `Comprovante lido (${parsed.source.toUpperCase()}): ${finalDescription}${instInfo}. Lançamento adicionado automaticamente.`
-      );
+      notifyUser('Lançamento adicionado!', 2500);
     } catch (err) {
       console.error('Erro ao processar comprovante:', err);
-      notifyUser('Erro ao ler o comprovante. Você pode preencher o lançamento manualmente.');
+      notifyUser('Erro ao ler o comprovante.', 3500);
     } finally {
       isProcessingReceipt = false;
     }
@@ -1236,7 +1363,7 @@
 
         const amount = sanitizeReceiptAmount(parseCurrencyInput(amtEl ? amtEl.value : 0));
         if (!amount || amount <= 0) {
-          notifyUser('Informe um valor válido maior que zero.');
+          notifyUser('Informe um valor válido maior que zero.', 3000);
           return;
         }
 
@@ -1253,11 +1380,7 @@
 
         txForm.reset();
         if (dateEl) dateEl.value = todayISO();
-        notifyUser(
-          totalInstallments > 1
-            ? `Compra parcelada em ${totalInstallments}x lançada com sucesso.`
-            : 'Lançamento salvo com sucesso.'
-        );
+        notifyUser('Lançamento salvo!', 2500);
       });
     }
 

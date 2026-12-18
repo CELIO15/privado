@@ -18,7 +18,7 @@
       alertDaysBefore: 1,
       alertOnDay: 6,
       channels: ['whatsapp', 'email'],
-      summary: 'Aviso automático no 6º dia (1 dia antes do fim do teste de 7 dias).'
+      summary: 'Aviso automático no 6º dia antes do fim do teste.'
     },
     monthly: {
       id: 'monthly',
@@ -27,7 +27,7 @@
       alertDaysBefore: 2,
       alertOnDay: 28,
       channels: ['whatsapp', 'email'],
-      summary: 'Aviso automático entre o 28º e 29º dia antes do vencimento mensal.'
+      summary: 'Aviso automático no 28º dia antes do vencimento.'
     },
     annual: {
       id: 'annual',
@@ -36,7 +36,7 @@
       alertDaysBefore: 7,
       alertOnDay: 358,
       channels: ['whatsapp', 'email'],
-      summary: 'Aviso automático de renovação/vencimento próximo ao fim do ciclo anual.'
+      summary: 'Aviso automático próximo ao fim do ciclo anual.'
     }
   };
 
@@ -46,7 +46,7 @@
     lgpdConsentLog: [],
     hideBalance: false,
     activeSection: 'dashboard-section',
-    monthlyLimit: null, // Editável por cada usuário (sem valor pré-definido)
+    monthlyLimit: null,
     filterStartDate: '',
     filterEndDate: '',
     isRecording: false,
@@ -398,7 +398,6 @@
     return { income, expense, investment, balance };
   }
 
-  // Cria controle inline para o usuário editar a receita de referência mensal
   function ensureEditableMonthlyLimitControl() {
     const alertMsg = document.getElementById('monthly-alert-message');
     if (!alertMsg) return;
@@ -469,7 +468,6 @@
     }
   }
 
-  // Gráfico de Evolução do Saldo com degradê azul mais marcante
   function renderBalanceEvolutionChart() {
     const container = document.getElementById('balance-evolution-chart');
     if (!container) return;
@@ -708,7 +706,6 @@
     });
   }
 
-  // Compras parceladas em linhas individuais, alinhadas à esquerda e ocupando toda a largura
   function renderInstallments() {
     const listEl = document.getElementById('installments-list');
     if (!listEl) return;
@@ -810,7 +807,7 @@
         }
       });
     });
-  }// --- PLANOS, ASSINATURAS, CHECKOUT E CONFORMIDADE LGPD ---
+  }// --- PLANOS, ASSINATURAS, CHECKOUT E LGPD (INTERFACE ENXUTA) ---
   function resolvePlanKey(rawKey) {
     const k = String(rawKey || '').trim().toLowerCase();
     if (!k) return null;
@@ -873,13 +870,12 @@
         consentTimestamp: new Date().toISOString(),
         policyVersion: LGPD_POLICY_VERSION,
         purpose: 'Notificação prévia de vencimento e renovação do plano via WhatsApp e e-mail',
-        retentionNote: 'Dados mantidos enquanto a assinatura estiver ativa ou até solicitação de revogação/exclusão (LGPD).'
+        retentionNote: 'Dados mantidos enquanto a assinatura estiver ativa ou até solicitação de revogação/exclusão.'
       }
     };
   }
 
   async function syncSubscriptionWithBackend(subscriptionRecord) {
-    // Envia apenas os dados mínimos necessários para o back-end agendar os alertas via fila/API oficial
     const payload = {
       subscriptionId: subscriptionRecord.subscriptionId,
       planId: subscriptionRecord.planId,
@@ -904,7 +900,7 @@
         return { synced: false, reason: `HTTP_${res.status}` };
       }
       return { synced: true };
-    } catch (err) {
+    } catch (_) {
       return { synced: false, reason: 'OFFLINE_OR_ENDPOINT_PENDING' };
     }
   }
@@ -930,7 +926,7 @@
       email: current.contact && current.contact.email,
       phone: current.contact && current.contact.whatsapp,
       planId: current.planId,
-      notes: 'Titular revogou consentimento para avisos de vencimento via WhatsApp/e-mail.'
+      notes: 'Titular revogou consentimento para avisos de vencimento.'
     });
 
     saveState();
@@ -945,12 +941,10 @@
           policyVersion: LGPD_POLICY_VERSION
         })
       });
-    } catch (_) {
-      // Revogação local já registrada mesmo sem back-end online
-    }
+    } catch (_) {}
 
     renderSubscriptionsSection();
-    notifyUser('Alertas por WhatsApp e e-mail desativados conforme LGPD.', 3500);
+    notifyUser('Alertas desativados conforme LGPD.', 3000);
   }
 
   function clearLocalSubscriptionAndLogs() {
@@ -962,11 +956,11 @@
     recordLgpdConsent({
       action: 'local_data_erased',
       planId: prevPlan,
-      notes: 'Dados locais de assinatura e histórico de consentimento removidos pelo usuário.'
+      notes: 'Dados locais da assinatura removidos pelo usuário.'
     });
     saveState();
     renderSubscriptionsSection();
-    notifyUser('Dados locais da assinatura removidos.', 3000);
+    notifyUser('Dados locais removidos.', 2500);
   }
 
   function openPlanCheckout(rawPlanKey) {
@@ -976,7 +970,7 @@
 
     const modalOrBox = document.getElementById('plan-checkout-modal') || document.getElementById('plan-checkout-panel');
     if (modalOrBox) {
-      modalOrBox.style.display = 'block';
+      modalOrBox.style.display = 'flex';
       modalOrBox.classList.remove('hidden');
     }
 
@@ -1008,14 +1002,11 @@
       }
     }
     if (consentInput) {
-      // LGPD: consentimento nunca vem marcado automaticamente por padrão
       consentInput.checked = false;
     }
 
     if (phoneInput) {
       phoneInput.focus();
-    } else {
-      notifyUser(`Checkout ${rule.label}: informe telefone (WhatsApp) e e-mail com aceite LGPD.`, 4000);
     }
   }
 
@@ -1050,19 +1041,19 @@
     const consentAccepted = Boolean(consentEl && consentEl.checked);
 
     if (!isValidPhoneBR(rawPhone)) {
-      notifyUser('Informe um número de WhatsApp válido com DDD (ex: 11999998888).', 4000);
+      notifyUser('Informe um WhatsApp válido com DDD.', 3500);
       if (phoneEl) phoneEl.focus();
       return;
     }
 
     if (!isValidEmail(rawEmail)) {
-      notifyUser('Informe um e-mail válido para receber o aviso de vencimento.', 4000);
+      notifyUser('Informe um e-mail válido.', 3500);
       if (emailEl) emailEl.focus();
       return;
     }
 
     if (!consentAccepted) {
-      notifyUser('É obrigatório marcar o consentimento LGPD para envio de avisos de vencimento.', 4500);
+      notifyUser('Marque o aceite LGPD abaixo para continuar.', 3500);
       if (consentEl) consentEl.focus();
       return;
     }
@@ -1081,7 +1072,7 @@
       email: record.contact.email,
       phone: record.contact.whatsapp,
       planId: record.planId,
-      notes: `Aviso agendado para ${formatDateBR(record.alertDate)} (vencimento ${formatDateBR(record.expirationDate)}).`
+      notes: `Aviso em ${formatDateBR(record.alertDate)}`
     });
     saveState();
 
@@ -1093,13 +1084,10 @@
 
     closePlanCheckout();
     renderSubscriptionsSection();
-    notifyUser(
-      `${record.planLabel} ativado! Aviso programado para ${formatDateBR(record.alertDate)}.`,
-      4500
-    );
+    notifyUser(`${record.planLabel} ativado! Aviso em ${formatDateBR(record.alertDate)}.`, 4000);
   }
 
-  // Garante uma interface funcional na aba de planos/assinaturas caso o HTML ainda não tenha todos os campos
+  // Interface limpa: banner amarelo colado ao botão de 7 dias, sem botões duplicados e LGPD discreta na base
   function ensureSubscriptionsUI() {
     const section =
       document.getElementById('subscriptions-section') ||
@@ -1110,59 +1098,59 @@
     if (!host) {
       host = document.createElement('div');
       host.id = 'plans-lgpd-checkout-container';
-      host.style.cssText = 'width: 100%; margin-top: 14px; display: flex; flex-direction: column; gap: 14px;';
+      host.style.cssText = 'width: 100%; margin-top: 10px; display: flex; flex-direction: column; gap: 12px;';
 
       host.innerHTML = `
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px;">
-          <div style="border: 1px solid rgba(148,163,184,0.22); border-radius: 12px; padding: 14px; background: rgba(15,23,42,0.45);">
-            <div style="font-weight: 700; font-size: 1rem; margin-bottom: 4px;">Teste Grátis (7 dias)</div>
-            <div style="font-size: 0.82rem; color: var(--text-secondary); margin-bottom: 12px;">Alerta automático no 6º dia antes do encerramento do teste.</div>
-            <button type="button" data-plan="trial_7d" style="width: 100%; padding: 9px 12px; border-radius: 8px; border: none; background: #0ea5e9; color: #042f2e; font-weight: 700; cursor: pointer;">Escolher Teste 7 Dias</button>
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 12px 14px; border-radius: 12px; background: #f59e0b; color: #1e293b; box-shadow: 0 4px 14px rgba(245,158,11,0.28);">
+          <div style="font-size: 0.92rem; font-weight: 800; letter-spacing: -0.01em;">
+            Teste grátis por 7 dias
           </div>
-          <div style="border: 1px solid rgba(59,130,246,0.45); border-radius: 12px; padding: 14px; background: rgba(15,23,42,0.55);">
-            <div style="font-weight: 700; font-size: 1rem; margin-bottom: 4px;">Plano Mensal</div>
-            <div style="font-size: 0.82rem; color: var(--text-secondary); margin-bottom: 12px;">Alerta automático no 28º dia antes do vencimento mensal.</div>
-            <button type="button" data-plan="monthly" style="width: 100%; padding: 9px 12px; border-radius: 8px; border: none; background: #2563eb; color: #fff; font-weight: 700; cursor: pointer;">Assinar Mensal</button>
-          </div>
-          <div style="border: 1px solid rgba(148,163,184,0.22); border-radius: 12px; padding: 14px; background: rgba(15,23,42,0.45);">
-            <div style="font-weight: 700; font-size: 1rem; margin-bottom: 4px;">Plano Anual</div>
-            <div style="font-size: 0.82rem; color: var(--text-secondary); margin-bottom: 12px;">Alerta automático antes do vencimento do ciclo anual.</div>
-            <button type="button" data-plan="annual" style="width: 100%; padding: 9px 12px; border-radius: 8px; border: none; background: #1d4ed8; color: #fff; font-weight: 700; cursor: pointer;">Assinar Anual</button>
-          </div>
+          <button type="button" data-plan="trial_7d" style="padding: 8px 16px; border-radius: 8px; border: none; background: #0f172a; color: #fbbf24; font-size: 0.85rem; font-weight: 800; cursor: pointer; white-space: nowrap;">
+            Ativar grátis
+          </button>
         </div>
 
-        <form id="plan-checkout-modal" style="display: none; border: 1px solid rgba(59,130,246,0.5); border-radius: 12px; padding: 16px; background: rgba(15,23,42,0.75); flex-direction: column; gap: 10px;">
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px;">
+          <button type="button" data-plan="monthly" style="padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(59,130,246,0.45); background: rgba(37,99,235,0.16); color: #f8fafc; font-weight: 700; font-size: 0.9rem; cursor: pointer; text-align: left;">
+            Plano Mensal
+            <span style="display: block; font-size: 0.75rem; font-weight: 400; color: #94a3b8; margin-top: 2px;">Ir para checkout →</span>
+          </button>
+          <button type="button" data-plan="annual" style="padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(148,163,184,0.28); background: rgba(15,23,42,0.5); color: #f8fafc; font-weight: 700; font-size: 0.9rem; cursor: pointer; text-align: left;">
+            Plano Anual
+            <span style="display: block; font-size: 0.75rem; font-weight: 400; color: #94a3b8; margin-top: 2px;">Ir para checkout →</span>
+          </button>
+        </div>
+
+        <form id="plan-checkout-modal" style="display: none; border: 1px solid rgba(59,130,246,0.45); border-radius: 12px; padding: 14px; background: rgba(15,23,42,0.78); flex-direction: column; gap: 10px;">
           <input type="hidden" id="checkout-plan-input" value="monthly" />
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-            <strong id="checkout-selected-plan-title" style="font-size: 1rem;">Checkout do Plano</strong>
-            <button type="button" id="cancel-plan-checkout-btn" style="background: transparent; border: 1px solid rgba(148,163,184,0.35); color: #cbd5e1; border-radius: 6px; padding: 4px 10px; font-size: 0.78rem; cursor: pointer;">Cancelar</button>
-          </div>
-          <p id="checkout-selected-plan-rule" style="margin: 0; font-size: 0.83rem; color: var(--text-secondary);"></p>
-
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px;">
-            <label style="display: flex; flex-direction: column; gap: 4px; font-size: 0.83rem;">
-              <span>Telefone / WhatsApp com DDD *</span>
-              <input id="checkout-phone" type="tel" required placeholder="(11) 99999-8888" style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.65); color: #f8fafc;" />
-            </label>
-            <label style="display: flex; flex-direction: column; gap: 4px; font-size: 0.83rem;">
-              <span>E-mail para notificações *</span>
-              <input id="checkout-email" type="email" required placeholder="seu@email.com" style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.65); color: #f8fafc;" />
-            </label>
+            <div>
+              <strong id="checkout-selected-plan-title" style="font-size: 0.96rem;">Checkout</strong>
+              <span id="checkout-selected-plan-rule" style="display: block; font-size: 0.75rem; color: #94a3b8; margin-top: 2px;"></span>
+            </div>
+            <button type="button" id="cancel-plan-checkout-btn" style="background: transparent; border: 1px solid rgba(148,163,184,0.3); color: #cbd5e1; border-radius: 6px; padding: 4px 9px; font-size: 0.75rem; cursor: pointer;">Fechar</button>
           </div>
 
-          <label style="display: flex; align-items: flex-start; gap: 8px; font-size: 0.8rem; color: #cbd5e1; line-height: 1.4; cursor: pointer;">
-            <input id="checkout-lgpd-consent" type="checkbox" required style="margin-top: 2px;" />
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px;">
+            <input id="checkout-phone" type="tel" required placeholder="WhatsApp com DDD" style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.65); color: #f8fafc; font-size: 0.85rem;" />
+            <input id="checkout-email" type="email" required placeholder="Seu e-mail" style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.65); color: #f8fafc; font-size: 0.85rem;" />
+          </div>
+
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; pt: 2px;">
+            <button type="submit" id="confirm-plan-checkout-btn" style="padding: 8px 16px; border-radius: 8px; border: none; background: #10b981; color: #052e16; font-size: 0.84rem; font-weight: 800; cursor: pointer;">
+              Continuar
+            </button>
+          </div>
+
+          <label style="display: flex; align-items: flex-start; gap: 6px; font-size: 0.71rem; color: #94a3b8; line-height: 1.35; cursor: pointer; margin-top: 2px; border-top: 1px solid rgba(148,163,184,0.14); padding-top: 8px;">
+            <input id="checkout-lgpd-consent" type="checkbox" required style="margin-top: 2px; transform: scale(0.9);" />
             <span>
-              <strong>LGPD:</strong> Autorizo o uso do meu telefone (WhatsApp) e e-mail exclusivamente para receber alertas de vencimento e renovação do plano escolhido (6 dias no teste, 28 dias no mensal, anual), podendo revogar a qualquer momento sem custo.
+              LGPD: autorizo o uso do WhatsApp e e-mail apenas para avisos de vencimento do plano, podendo cancelar quando quiser.
             </span>
           </label>
-
-          <button type="submit" id="confirm-plan-checkout-btn" style="align-self: flex-start; padding: 9px 16px; border-radius: 8px; border: none; background: #10b981; color: #052e16; font-weight: 700; cursor: pointer;">
-            Confirmar e Ativar Avisos
-          </button>
         </form>
 
-        <div id="subscription-status-card" style="border: 1px solid rgba(148,163,184,0.2); border-radius: 12px; padding: 14px; background: rgba(15,23,42,0.4);"></div>
+        <div id="subscription-status-card" style="font-size: 0.76rem; color: #94a3b8;"></div>
       `;
 
       section.appendChild(host);
@@ -1186,11 +1174,8 @@
 
     const sub = state.subscription;
     if (!sub) {
-      card.innerHTML = `
-        <div style="font-size: 0.88rem; color: var(--text-secondary);">
-          Nenhuma assinatura ativa no momento. Selecione <strong>Teste Grátis (7 dias)</strong>, <strong>Plano Mensal</strong> ou <strong>Plano Anual</strong> acima para configurar o checkout com alerta de vencimento e consentimento LGPD.
-        </div>
-      `;
+      card.innerHTML =
+        '<div style="font-size: 0.72rem; color: #64748b; padding: 2px 0;">Dados protegidos conforme LGPD. Avisos de vencimento enviados apenas após ativação.</div>';
       return;
     }
 
@@ -1203,29 +1188,22 @@
 
     const optedOut = Boolean(sub.notifications && sub.notifications.optedOut);
     const alertStatusText = optedOut
-      ? 'Revogado pelo titular (LGPD)'
-      : `Agendado para ${formatDateBR(sub.alertDate)} (WhatsApp e E-mail)`;
+      ? 'Avisos revogados'
+      : `Alerta em ${formatDateBR(sub.alertDate)}`;
 
     card.innerHTML = `
-      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 8px;">
-        <div>
-          <strong style="font-size: 0.95rem;">${escapeHtml(sub.planLabel)}</strong>
-          <span style="margin-left: 8px; font-size: 0.78rem; padding: 2px 8px; border-radius: 999px; background: rgba(16,185,129,0.16); color: #34d399;">Ativo</span>
+      <div style="border: 1px solid rgba(148,163,184,0.18); border-radius: 10px; padding: 10px 12px; background: rgba(15,23,42,0.35); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+        <div style="font-size: 0.76rem; color: #cbd5e1; line-height: 1.4;">
+          <strong>${escapeHtml(sub.planLabel)}</strong> • ${escapeHtml(alertStatusText)} • ${phoneDisplay} / ${emailDisplay}
         </div>
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
           ${
             !optedOut
-              ? '<button type="button" id="revoke-lgpd-consent-btn" style="padding: 5px 10px; border-radius: 7px; border: 1px solid rgba(245,158,11,0.45); background: rgba(245,158,11,0.12); color: #fbbf24; font-size: 0.78rem; font-weight: 600; cursor: pointer;">Revogar avisos (LGPD)</button>'
+              ? '<button type="button" id="revoke-lgpd-consent-btn" style="background: transparent; border: none; color: #fbbf24; font-size: 0.72rem; text-decoration: underline; cursor: pointer; padding: 0;">Revogar avisos</button>'
               : ''
           }
-          <button type="button" id="erase-local-sub-btn" style="padding: 5px 10px; border-radius: 7px; border: 1px solid rgba(239,68,68,0.45); background: rgba(239,68,68,0.12); color: #f87171; font-size: 0.78rem; font-weight: 600; cursor: pointer;">Apagar dados locais</button>
+          <button type="button" id="erase-local-sub-btn" style="background: transparent; border: none; color: #f87171; font-size: 0.72rem; text-decoration: underline; cursor: pointer; padding: 0;">Apagar dados</button>
         </div>
-      </div>
-      <div style="font-size: 0.83rem; color: var(--text-secondary); display: grid; gap: 4px;">
-        <div><strong>Início:</strong> ${formatDateBR(sub.startDate)} • <strong>Vencimento:</strong> ${formatDateBR(sub.expirationDate)}</div>
-        <div><strong>Alerta de vencimento:</strong> ${escapeHtml(alertStatusText)}</div>
-        <div><strong>Canal WhatsApp:</strong> ${phoneDisplay} • <strong>Canal E-mail:</strong> ${emailDisplay}</div>
-        <div><strong>Base legal (LGPD):</strong> Consentimento explícito registrado (${escapeHtml((sub.lgpd && sub.lgpd.policyVersion) || LGPD_POLICY_VERSION)}).</div>
       </div>
     `;
 

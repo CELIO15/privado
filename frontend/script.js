@@ -505,7 +505,6 @@
     if (expenseEl) expenseEl.textContent = mask(expense);
     if (investmentEl) investmentEl.textContent = mask(investment);
 
-    // Controle de consumo baseado apenas na receita editável pelo usuário
     const userLimit = Number(state.monthlyLimit) > 0 ? Number(state.monthlyLimit) : 0;
     const referenceBase = userLimit;
     const pct =
@@ -619,94 +618,90 @@
     });
   }
 
+  // Compras parceladas exibidas em linhas individuais com botão direto de Pagar / Desfazer
   function renderInstallments() {
     const listEl = document.getElementById('installments-list');
     if (!listEl) return;
 
-    const installmentTxs = state.transactions.filter((tx) => Number(tx.totalInstallments) > 1);
+    const installmentTxs = state.transactions
+      .filter((tx) => Number(tx.totalInstallments) > 1)
+      .sort((a, b) => {
+        const dCmp = String(a.date || '').localeCompare(String(b.date || ''));
+        if (dCmp !== 0) return dCmp;
+        return (Number(a.installmentNumber) || 1) - (Number(b.installmentNumber) || 1);
+      });
+
     if (!installmentTxs.length) {
       listEl.innerHTML =
         '<p style="color: var(--text-secondary); font-size: 0.9rem;">Nenhuma compra parcelada cadastrada.</p>';
       return;
     }
 
-    const groupedMap = new Map();
-    for (const tx of installmentTxs) {
-      const key = tx.installmentGroupId || `${tx.description}_${tx.totalInstallments}_${tx.date}`;
-      if (!groupedMap.has(key)) {
-        groupedMap.set(key, {
-          groupId: key,
-          description: tx.description,
-          totalInstallments: Number(tx.totalInstallments) || 2,
-          category: tx.category || 'Outros',
-          items: []
-        });
-      }
-      groupedMap.get(key).items.push(tx);
-    }
+    const totalRemaining = installmentTxs
+      .filter((tx) => !tx.isPaid)
+      .reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0);
+    const paidCount = installmentTxs.filter((tx) => Boolean(tx.isPaid)).length;
+    const totalCount = installmentTxs.length;
 
-    const groups = Array.from(groupedMap.values());
-    listEl.innerHTML = groups
-      .map((grp) => {
-        grp.items.sort((a, b) => (a.installmentNumber || 1) - (b.installmentNumber || 1));
-        const totalPlanAmount = grp.items.reduce((acc, it) => acc + (Number(it.amount) || 0), 0);
-        const remainingAmount = grp.items
-          .filter((it) => !it.isPaid)
-          .reduce((acc, it) => acc + (Number(it.amount) || 0), 0);
-        const paidCount = grp.items.filter((it) => Boolean(it.isPaid)).length;
-        const totalCount = Math.max(grp.totalInstallments, grp.items.length);
-        const remainingCount = Math.max(0, totalCount - paidCount);
-        const pct = Math.min(100, Math.round((paidCount / Math.max(1, totalCount)) * 100));
-        const firstDueDate = grp.items[0]?.date ? formatDateBR(grp.items[0].date) : '-';
-        const lastDueDate = grp.items[grp.items.length - 1]?.date
-          ? formatDateBR(grp.items[grp.items.length - 1].date)
-          : '-';
+    const summaryHtml = `
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; font-size: 0.85rem; color: var(--text-secondary);">
+        <span>${paidCount}/${totalCount} parcelas pagas</span>
+        <span>Restante: <strong style="color: #f8fafc;">${state.hideBalance ? 'R$ ••••' : formatBRL(totalRemaining)}</strong></span>
+      </div>
+    `;
 
-        const valueDisplay = state.hideBalance ? 'R$ ••••' : formatBRL(totalPlanAmount);
-        const remainingDisplay = state.hideBalance ? 'R$ ••••' : formatBRL(remainingAmount);
+    const rowsHtml = installmentTxs
+      .map((tx) => {
+        const num = Number(tx.installmentNumber) || 1;
+        const total = Number(tx.totalInstallments) || 2;
+        const paid = Boolean(tx.isPaid);
+        const amountText = state.hideBalance ? 'R$ ••••' : formatBRL(tx.amount);
 
         return `
-          <div class="card installment-card" data-group-id="${escapeHtml(grp.groupId)}" style="margin: 0; padding: 14px 16px;">
-            <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 8px;">
-              <div>
-                <strong>${escapeHtml(grp.description)}</strong>
-                <div style="font-size: 0.82rem; color: var(--text-secondary); margin-top: 2px;">
-                  ${paidCount}/${totalCount} pagas · ${remainingCount} restante(s) · Falta ${remainingDisplay}
-                </div>
-                <div style="font-size: 0.78rem; color: var(--text-secondary); margin-top: 2px;">
-                  ${firstDueDate} até ${lastDueDate} · ${escapeHtml(grp.category)}
-                </div>
-              </div>
-              <div style="text-align: right;">
-                <div style="font-weight: 700;">${valueDisplay}</div>
-                <div style="font-size: 0.8rem; color: var(--text-secondary);">${pct}% concluído</div>
-              </div>
-            </div>
-            <div style="width: 100%; height: 8px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden; margin-bottom: 10px;">
-              <div style="width: ${pct}%; height: 100%; background: #10b981;"></div>
-            </div>
-            <div style="display: flex; flex-wrap: wrap; gap: 6px;">
-              ${grp.items
-                .map((it) => {
-                  const num = it.installmentNumber || 1;
-                  const paid = Boolean(it.isPaid);
-                  return `
-                    <button
-                      type="button"
-                      class="toggle-installment-btn"
-                      data-tx-id="${escapeHtml(it.id)}"
-                      style="font-size: 0.78rem; padding: 4px 8px; border-radius: 6px; border: 1px solid ${paid ? '#10b981' : 'rgba(255,255,255,0.18)'}; background: ${paid ? 'rgba(16,185,129,0.18)' : 'transparent'}; color: inherit; cursor: pointer;"
-                    >
-                      ${paid ? '✓' : '○'} ${num}/${totalCount} (${formatDateBR(it.date)})
-                    </button>
-                  `;
-                })
-                .join('')}
-            </div>
-          </div>
+          <tr data-tx-id="${escapeHtml(tx.id)}" style="border-bottom: 1px solid rgba(148,163,184,0.14);">
+            <td style="padding: 10px 8px; white-space: nowrap;">${formatDateBR(tx.date)}</td>
+            <td style="padding: 10px 8px;">
+              <strong>${escapeHtml(tx.description)}</strong>
+              <span style="font-size: 0.78rem; color: var(--text-secondary); margin-left: 4px;">${num}/${total}x</span>
+            </td>
+            <td style="padding: 10px 8px; white-space: nowrap; font-weight: 700;">${amountText}</td>
+            <td style="padding: 10px 8px; white-space: nowrap;">
+              <span style="font-size: 0.78rem; padding: 3px 8px; border-radius: 999px; background: ${paid ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.16)'}; color: ${paid ? '#34d399' : '#fbbf24'};">
+                ${paid ? 'Paga' : 'Pendente'}
+              </span>
+            </td>
+            <td class="no-print" style="padding: 10px 8px; text-align: right; white-space: nowrap;">
+              <button
+                type="button"
+                class="toggle-installment-btn"
+                data-tx-id="${escapeHtml(tx.id)}"
+                style="padding: 5px 11px; border-radius: 7px; border: 1px solid ${paid ? 'rgba(148,163,184,0.35)' : '#10b981'}; background: ${paid ? 'transparent' : '#10b981'}; color: ${paid ? '#e2e8f0' : '#052e16'}; font-size: 0.8rem; font-weight: 700; cursor: pointer;"
+              >
+                ${paid ? 'Desfazer' : 'Pagar'}
+              </button>
+            </td>
+          </tr>
         `;
       })
       .join('');
+
+    listEl.innerHTML = `
+      ${summaryHtml}
+      <div style="overflow-x: auto;">
+        <table style="width: 100%; border-collapse: collapse; font-size: 0.88rem;">
+          <thead>
+            <tr style="text-align: left; color: var(--text-secondary); border-bottom: 1px solid rgba(148,163,184,0.24);">
+              <th style="padding: 8px;">Vencimento</th>
+              <th style="padding: 8px;">Compra / Parcela</th>
+              <th style="padding: 8px;">Valor</th>
+              <th style="padding: 8px;">Status</th>
+              <th class="no-print" style="padding: 8px; text-align: right;">Ação</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
 
     listEl.querySelectorAll('.toggle-installment-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1427,6 +1422,35 @@
     }
   }
 
+  function initPrintExport() {
+    const triggerPrint = (e) => {
+      if (e) e.preventDefault();
+      try {
+        window.print();
+      } catch (err) {
+        console.error('Erro ao abrir impressão:', err);
+        notifyUser('Não foi possível abrir a impressão neste navegador.', 3000);
+      }
+    };
+
+    const explicitButtons = document.querySelectorAll(
+      '#print-btn, #export-pdf-btn, #export-print-btn, #btn-print, #btn-export-pdf, [data-action="print"], [data-action="export-pdf"]'
+    );
+    explicitButtons.forEach((btn) => {
+      btn.addEventListener('click', triggerPrint);
+    });
+
+    document.querySelectorAll('button, a').forEach((el) => {
+      const txt = (el.textContent || '').trim().toLowerCase();
+      if (txt.includes('imprimir') || txt.includes('exportar pdf') || txt.includes('pdf')) {
+        if (!el.dataset.printBound) {
+          el.dataset.printBound = '1';
+          el.addEventListener('click', triggerPrint);
+        }
+      }
+    });
+  }
+
   function initNavigationAndActions() {
     document.querySelectorAll('.nav-item[data-section]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
@@ -1498,6 +1522,7 @@
       });
     }
 
+    initPrintExport();
     window.setGeminiKey = setGeminiApiKey;
   }
 

@@ -618,10 +618,17 @@
     });
   }
 
-  // Compras parceladas exibidas em linhas individuais com botão direto de Pagar / Desfazer
+  // Compras parceladas em linhas individuais, alinhadas à esquerda e ocupando toda a largura
   function renderInstallments() {
     const listEl = document.getElementById('installments-list');
     if (!listEl) return;
+
+    // Garante que o container ocupe 100% da largura sem recuo lateral desnecessário
+    listEl.style.width = '100%';
+    listEl.style.margin = '0';
+    listEl.style.padding = '0';
+    listEl.style.display = 'block';
+    listEl.style.textAlign = 'left';
 
     const installmentTxs = state.transactions
       .filter((tx) => Number(tx.totalInstallments) > 1)
@@ -633,7 +640,7 @@
 
     if (!installmentTxs.length) {
       listEl.innerHTML =
-        '<p style="color: var(--text-secondary); font-size: 0.9rem;">Nenhuma compra parcelada cadastrada.</p>';
+        '<p style="color: var(--text-secondary); font-size: 0.9rem; margin: 0;">Nenhuma compra parcelada cadastrada.</p>';
       return;
     }
 
@@ -644,7 +651,7 @@
     const totalCount = installmentTxs.length;
 
     const summaryHtml = `
-      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; font-size: 0.85rem; color: var(--text-secondary);">
+      <div style="display: flex; justify-content: flex-start; align-items: center; flex-wrap: wrap; gap: 16px; width: 100%; margin-bottom: 10px; font-size: 0.85rem; color: var(--text-secondary);">
         <span>${paidCount}/${totalCount} parcelas pagas</span>
         <span>Restante: <strong style="color: #f8fafc;">${state.hideBalance ? 'R$ ••••' : formatBRL(totalRemaining)}</strong></span>
       </div>
@@ -659,23 +666,23 @@
 
         return `
           <tr data-tx-id="${escapeHtml(tx.id)}" style="border-bottom: 1px solid rgba(148,163,184,0.14);">
-            <td style="padding: 10px 8px; white-space: nowrap;">${formatDateBR(tx.date)}</td>
-            <td style="padding: 10px 8px;">
+            <td style="padding: 9px 10px 9px 0; text-align: left; white-space: nowrap;">${formatDateBR(tx.date)}</td>
+            <td style="padding: 9px 10px; text-align: left;">
               <strong>${escapeHtml(tx.description)}</strong>
               <span style="font-size: 0.78rem; color: var(--text-secondary); margin-left: 4px;">${num}/${total}x</span>
             </td>
-            <td style="padding: 10px 8px; white-space: nowrap; font-weight: 700;">${amountText}</td>
-            <td style="padding: 10px 8px; white-space: nowrap;">
+            <td style="padding: 9px 10px; text-align: left; white-space: nowrap; font-weight: 700;">${amountText}</td>
+            <td style="padding: 9px 10px; text-align: left; white-space: nowrap;">
               <span style="font-size: 0.78rem; padding: 3px 8px; border-radius: 999px; background: ${paid ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.16)'}; color: ${paid ? '#34d399' : '#fbbf24'};">
                 ${paid ? 'Paga' : 'Pendente'}
               </span>
             </td>
-            <td class="no-print" style="padding: 10px 8px; text-align: right; white-space: nowrap;">
+            <td class="no-print" style="padding: 9px 0 9px 10px; text-align: left; white-space: nowrap;">
               <button
                 type="button"
                 class="toggle-installment-btn"
                 data-tx-id="${escapeHtml(tx.id)}"
-                style="padding: 5px 11px; border-radius: 7px; border: 1px solid ${paid ? 'rgba(148,163,184,0.35)' : '#10b981'}; background: ${paid ? 'transparent' : '#10b981'}; color: ${paid ? '#e2e8f0' : '#052e16'}; font-size: 0.8rem; font-weight: 700; cursor: pointer;"
+                style="padding: 5px 12px; border-radius: 7px; border: 1px solid ${paid ? 'rgba(148,163,184,0.35)' : '#10b981'}; background: ${paid ? 'transparent' : '#10b981'}; color: ${paid ? '#e2e8f0' : '#052e16'}; font-size: 0.8rem; font-weight: 700; cursor: pointer;"
               >
                 ${paid ? 'Desfazer' : 'Pagar'}
               </button>
@@ -687,15 +694,15 @@
 
     listEl.innerHTML = `
       ${summaryHtml}
-      <div style="overflow-x: auto;">
-        <table style="width: 100%; border-collapse: collapse; font-size: 0.88rem;">
+      <div style="width: 100%; overflow-x: auto;">
+        <table style="width: 100%; border-collapse: collapse; font-size: 0.88rem; table-layout: auto; text-align: left;">
           <thead>
             <tr style="text-align: left; color: var(--text-secondary); border-bottom: 1px solid rgba(148,163,184,0.24);">
-              <th style="padding: 8px;">Vencimento</th>
-              <th style="padding: 8px;">Compra / Parcela</th>
-              <th style="padding: 8px;">Valor</th>
-              <th style="padding: 8px;">Status</th>
-              <th class="no-print" style="padding: 8px; text-align: right;">Ação</th>
+              <th style="padding: 8px 10px 8px 0; text-align: left; white-space: nowrap;">Vencimento</th>
+              <th style="padding: 8px 10px; text-align: left;">Compra / Parcela</th>
+              <th style="padding: 8px 10px; text-align: left; white-space: nowrap;">Valor</th>
+              <th style="padding: 8px 10px; text-align: left; white-space: nowrap;">Status</th>
+              <th class="no-print" style="padding: 8px 0 8px 10px; text-align: left; white-space: nowrap;">Ação</th>
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>

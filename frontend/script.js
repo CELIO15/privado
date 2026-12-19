@@ -51,9 +51,7 @@
     filterEndDate: '',
     isRecording: false,
     transactions: [],
-    goals: [
-      { id: 'g1', title: 'Reserva de Emergência', target: 10000 }
-    ]
+    goals: []
   };
 
   let state = {
@@ -119,7 +117,7 @@
         subscription: parsed && typeof parsed.subscription === 'object' ? parsed.subscription : null,
         lgpdConsentLog: Array.isArray(parsed.lgpdConsentLog) ? parsed.lgpdConsentLog : [],
         transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
-        goals: Array.isArray(parsed.goals) ? parsed.goals : [...defaultState.goals]
+        goals: Array.isArray(parsed.goals) ? parsed.goals : []
       };
     } catch (err) {
       console.error('Erro ao carregar estado:', err);
@@ -824,7 +822,7 @@
     });
   }
 
-  // --- RECONHECIMENTO DE VOZ (ONDAS SONORAS + ENVIO AUTOMÁTICO) ---
+  // --- RECONHECIMENTO DE VOZ (SEM DESLOCAR ÍCONE + ENVIO AUTOMÁTICO) ---
   function ensureVoiceWaveStyles() {
     if (document.getElementById('voice-wave-style')) return;
     const style = document.createElement('style');
@@ -834,75 +832,31 @@
         0%, 100% { transform: scaleY(0.35); opacity: 0.55; }
         50% { transform: scaleY(1); opacity: 1; }
       }
-      .mf-voice-wave {
-        display: inline-flex;
-        align-items: center;
-        gap: 3px;
-        height: 18px;
-        margin-left: 8px;
-        vertical-align: middle;
-      }
-      .mf-voice-wave span {
-        display: inline-block;
-        width: 3px;
-        height: 14px;
-        border-radius: 999px;
-        background: currentColor;
-        transform: scaleY(0.35);
-        opacity: 0.45;
-      }
-      .is-recording .mf-voice-wave span,
-      .recording .mf-voice-wave span,
-      .listening .mf-voice-wave span {
+      .voice-wave.active span,
+      .voice-wave.is-recording span,
+      .voice-wave.listening span,
+      #voice-wave.active span {
         animation: mfWaveBounce 0.75s ease-in-out infinite;
       }
-      .is-recording .mf-voice-wave span:nth-child(2),
-      .recording .mf-voice-wave span:nth-child(2),
-      .listening .mf-voice-wave span:nth-child(2) { animation-delay: 0.12s; }
-      .is-recording .mf-voice-wave span:nth-child(3),
-      .recording .mf-voice-wave span:nth-child(3),
-      .listening .mf-voice-wave span:nth-child(3) { animation-delay: 0.24s; }
-      .is-recording .mf-voice-wave span:nth-child(4),
-      .recording .mf-voice-wave span:nth-child(4),
-      .listening .mf-voice-wave span:nth-child(4) { animation-delay: 0.36s; }
     `;
     document.head.appendChild(style);
   }
 
-  function ensureVoiceWaveElement(btn) {
-    if (!btn) return null;
-    ensureVoiceWaveStyles();
-
-    let wave =
-      btn.querySelector('.mf-voice-wave, .voice-wave, [data-role="voice-wave"]') ||
-      document.getElementById('voice-wave');
-
-    if (!wave) {
-      wave = document.createElement('span');
-      wave.className = 'mf-voice-wave';
-      wave.setAttribute('aria-hidden', 'true');
-      wave.innerHTML = '<span></span><span></span><span></span><span></span>';
-      btn.appendChild(wave);
-    } else if (!wave.children.length) {
-      wave.classList.add('mf-voice-wave');
-      wave.innerHTML = '<span></span><span></span><span></span><span></span>';
-    }
-    return wave;
-  }
-
   function setVoiceRecordingUI(isRecording) {
     state.isRecording = Boolean(isRecording);
+    ensureVoiceWaveStyles();
+
     const btn = getVoiceButton();
     const waveContainer =
       document.getElementById('voice-wave') ||
       document.querySelector('.voice-wave, [data-role="voice-wave"]');
 
     if (btn) {
-      ensureVoiceWaveElement(btn);
       btn.classList.toggle('is-recording', state.isRecording);
       btn.classList.toggle('recording', state.isRecording);
       btn.classList.toggle('listening', state.isRecording);
       btn.setAttribute('aria-pressed', state.isRecording ? 'true' : 'false');
+      btn.style.transform = '';
       btn.disabled = false;
     }
 
@@ -1199,19 +1153,16 @@
     setVoiceRecordingUI(false);
 
     const voiceBtn = getVoiceButton();
-    if (voiceBtn) {
-      ensureVoiceWaveElement(voiceBtn);
-      if (!voiceBtn.dataset.voiceBound) {
-        voiceBtn.dataset.voiceBound = '1';
-        voiceBtn.addEventListener('click', (e) => {
-          e.preventDefault();
-          if (state.isRecording) {
-            stopVoiceRecognition('done');
-          } else {
-            startVoiceRecognition();
-          }
-        });
-      }
+    if (voiceBtn && !voiceBtn.dataset.voiceBound) {
+      voiceBtn.dataset.voiceBound = '1';
+      voiceBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        if (state.isRecording) {
+          stopVoiceRecognition('done');
+        } else {
+          startVoiceRecognition();
+        }
+      });
     }
 
     document.querySelectorAll('button').forEach((btn) => {
@@ -1219,7 +1170,6 @@
       const label = `${btn.id || ''} ${btn.getAttribute('aria-label') || ''} ${btn.textContent || ''}`.toLowerCase();
       if (/\b(microfone|falar|áudio|audio|voz)\b/.test(label)) {
         btn.dataset.voiceBound = '1';
-        ensureVoiceWaveElement(btn);
         btn.addEventListener('click', (e) => {
           e.preventDefault();
           if (state.isRecording) {
@@ -1705,14 +1655,24 @@
     const { expense, balance } = computeSummary();
     if (!state.goals.length) {
       listEl.innerHTML =
-        '<p style="color: var(--text-secondary); font-size: 0.9rem;">Nenhuma meta cadastrada ainda.</p>';
+        '<p style="color: var(--text-secondary); font-size: 0.9rem;">Nenhuma meta cadastrada ainda. Crie uma meta personalizada com o valor do seu objetivo.</p>';
       return;
     }
 
     listEl.innerHTML = state.goals
       .map((goal) => {
         const target = Math.max(1, Number(goal.target) || 1);
-        const current = /teto|limite|gasto/i.test(goal.title) ? expense : Math.max(0, balance);
+        const isSpendingCap = /teto|limite|gasto/i.test(goal.title);
+        const customCurrent =
+          goal.currentAmount !== undefined && goal.currentAmount !== null
+            ? Number(goal.currentAmount) || 0
+            : null;
+        const current =
+          customCurrent !== null
+            ? Math.max(0, customCurrent)
+            : isSpendingCap
+              ? expense
+              : Math.max(0, balance);
         const pct = Math.min(100, Math.max(0, Math.round((current / target) * 100)));
         const currentText = state.hideBalance ? 'R$ ••••' : formatBRL(current);
         const targetText = state.hideBalance ? 'R$ ••••' : formatBRL(target);
@@ -1928,7 +1888,7 @@
       /\(\s*(\d{1,2})\s*[x×]\s*R?\$?/i,
       /\b(?:em|de|parcelado\s+em|parcelas\s+em|até)\s+(\d{1,2})\s*(?:x|vezes|parcelas?)\b/i,
       /\b(\d{1,2})\s*(?:vezes|parcelas?)\b/i,
-      /\b0?([2-9]|1[0-2])\s*\/\s*(0?[2-9]|1[0-2])\b/
+      /\b0?([2-9]|1[0-2])\s*\/\s*(0?[2-9]|1[0-2])\b/i
     ];
     for (const re of patterns) {
       const m = raw.match(re);

@@ -294,17 +294,6 @@
     );
   }
 
-  function setVoiceRecordingUI(isRecording) {
-    state.isRecording = Boolean(isRecording);
-    const btn = getVoiceButton();
-    if (btn) {
-      btn.classList.toggle('is-recording', state.isRecording);
-      btn.classList.toggle('recording', state.isRecording);
-      btn.setAttribute('aria-pressed', state.isRecording ? 'true' : 'false');
-      btn.disabled = false;
-    }
-  }
-
   function resetVoicePrompt() {
     if (voiceStatusTimer) {
       clearTimeout(voiceStatusTimer);
@@ -833,7 +822,97 @@
         }
       });
     });
-  }// --- RECONHECIMENTO DE VOZ (PRECISÃO PT-BR + DESTRAVAMENTO) ---
+  }
+
+  // --- RECONHECIMENTO DE VOZ (ONDAS SONORAS + ENVIO AUTOMÁTICO) ---
+  function ensureVoiceWaveStyles() {
+    if (document.getElementById('voice-wave-style')) return;
+    const style = document.createElement('style');
+    style.id = 'voice-wave-style';
+    style.textContent = `
+      @keyframes mfWaveBounce {
+        0%, 100% { transform: scaleY(0.35); opacity: 0.55; }
+        50% { transform: scaleY(1); opacity: 1; }
+      }
+      .mf-voice-wave {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        height: 18px;
+        margin-left: 8px;
+        vertical-align: middle;
+      }
+      .mf-voice-wave span {
+        display: inline-block;
+        width: 3px;
+        height: 14px;
+        border-radius: 999px;
+        background: currentColor;
+        transform: scaleY(0.35);
+        opacity: 0.45;
+      }
+      .is-recording .mf-voice-wave span,
+      .recording .mf-voice-wave span,
+      .listening .mf-voice-wave span {
+        animation: mfWaveBounce 0.75s ease-in-out infinite;
+      }
+      .is-recording .mf-voice-wave span:nth-child(2),
+      .recording .mf-voice-wave span:nth-child(2),
+      .listening .mf-voice-wave span:nth-child(2) { animation-delay: 0.12s; }
+      .is-recording .mf-voice-wave span:nth-child(3),
+      .recording .mf-voice-wave span:nth-child(3),
+      .listening .mf-voice-wave span:nth-child(3) { animation-delay: 0.24s; }
+      .is-recording .mf-voice-wave span:nth-child(4),
+      .recording .mf-voice-wave span:nth-child(4),
+      .listening .mf-voice-wave span:nth-child(4) { animation-delay: 0.36s; }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function ensureVoiceWaveElement(btn) {
+    if (!btn) return null;
+    ensureVoiceWaveStyles();
+
+    let wave =
+      btn.querySelector('.mf-voice-wave, .voice-wave, [data-role="voice-wave"]') ||
+      document.getElementById('voice-wave');
+
+    if (!wave) {
+      wave = document.createElement('span');
+      wave.className = 'mf-voice-wave';
+      wave.setAttribute('aria-hidden', 'true');
+      wave.innerHTML = '<span></span><span></span><span></span><span></span>';
+      btn.appendChild(wave);
+    } else if (!wave.children.length) {
+      wave.classList.add('mf-voice-wave');
+      wave.innerHTML = '<span></span><span></span><span></span><span></span>';
+    }
+    return wave;
+  }
+
+  function setVoiceRecordingUI(isRecording) {
+    state.isRecording = Boolean(isRecording);
+    const btn = getVoiceButton();
+    const waveContainer =
+      document.getElementById('voice-wave') ||
+      document.querySelector('.voice-wave, [data-role="voice-wave"]');
+
+    if (btn) {
+      ensureVoiceWaveElement(btn);
+      btn.classList.toggle('is-recording', state.isRecording);
+      btn.classList.toggle('recording', state.isRecording);
+      btn.classList.toggle('listening', state.isRecording);
+      btn.setAttribute('aria-pressed', state.isRecording ? 'true' : 'false');
+      btn.disabled = false;
+    }
+
+    if (waveContainer) {
+      waveContainer.classList.toggle('active', state.isRecording);
+      waveContainer.classList.toggle('is-recording', state.isRecording);
+      waveContainer.classList.toggle('listening', state.isRecording);
+    }
+  }
+
   function normalizeVoiceNumberWords(raw) {
     let txt = String(raw || '').toLowerCase();
 
@@ -862,7 +941,6 @@
       .replace(/\be\s+meio\b/gi, ',50')
       .replace(/\bmeia\b/gi, ',50');
 
-    // Converte padrões simples de "mil" (ex: "dois mil" -> "2000", "mil" -> "1000")
     txt = txt.replace(
       /\b(?:(um|uma|dois|duas|três|tres|quatro|cinco|seis|sete|oito|nove|\d+)\s+)?mil\b/gi,
       (_, mult) => {
@@ -871,7 +949,6 @@
       }
     );
 
-    // Converte centenas + dezenas + unidades por extenso
     const wordTokens = Object.keys({ ...hundreds, ...tens, ...units }).join('|');
     const comboRegex = new RegExp(`\\b(?:${wordTokens})(?:\\s+(?:e\\s+)?(?:${wordTokens}))*\\b`, 'gi');
     txt = txt.replace(comboRegex, (match) => {
@@ -914,7 +991,6 @@
 
     const totalInstallments = detectInstallmentsFromText(normalized);
 
-    // Remove menção explícita de parcelas antes de ler o valor (ex: "em 3 vezes")
     const withoutInstallments = normalized.replace(
       /\b(?:em|de|parcelado\s+em|até)?\s*\d{1,2}\s*(?:x|vezes|parcelas?)\b/gi,
       ' '
@@ -966,6 +1042,38 @@
     };
   }
 
+  function submitVoiceTransactionAuto(parsed) {
+    if (!parsed || !parsed.amount || parsed.amount <= 0) return false;
+
+    const descInput = document.getElementById('description');
+    const amtInput = document.getElementById('amount');
+    const typeInput = document.getElementById('type');
+    const catInput = document.getElementById('category');
+    const instInput = document.getElementById('installments');
+
+    if (descInput) descInput.value = parsed.description;
+    if (amtInput) amtInput.value = parsed.amount.toFixed(2);
+    if (typeInput) typeInput.value = parsed.type;
+    if (catInput) catInput.value = parsed.category;
+    if (instInput) instInput.value = String(parsed.totalInstallments);
+
+    const created = addTransaction({
+      description: parsed.description,
+      amount: parsed.amount,
+      type: parsed.type,
+      category: parsed.category,
+      date: todayISO(),
+      totalInstallments: parsed.totalInstallments,
+      isPaid: true
+    });
+
+    if (descInput) descInput.value = '';
+    if (amtInput) amtInput.value = '';
+    if (instInput) instInput.value = '1';
+
+    return created.length > 0;
+  }
+
   function showVoiceResultPreview(transcript, parsed) {
     const resultBox = document.getElementById('voice-result');
     if (!resultBox) return;
@@ -1002,13 +1110,14 @@
       return;
     }
 
-    // Garante que não fique preso se já havia instância aberta
     if (state.isRecording || activeRecognition) {
       stopVoiceRecognition('done');
       return;
     }
 
     voiceTranscriptBuffer = '';
+    let autoSubmitted = false;
+
     const rec = new SpeechRec();
     rec.lang = 'pt-BR';
     rec.interimResults = true;
@@ -1057,7 +1166,7 @@
       voiceTranscriptBuffer = '';
       stopVoiceRecognition('done');
 
-      if (!spoken) {
+      if (!spoken || autoSubmitted) {
         resetVoicePrompt();
         return;
       }
@@ -1068,29 +1177,13 @@
         return;
       }
 
-      const descInput = document.getElementById('description');
-      const amtInput = document.getElementById('amount');
-      const typeInput = document.getElementById('type');
-      const catInput = document.getElementById('category');
-      const instInput = document.getElementById('installments');
-
-      if (descInput) descInput.value = parsed.description;
-      if (amtInput) amtInput.value = parsed.amount.toFixed(2);
-      if (typeInput) typeInput.value = parsed.type;
-      if (catInput) catInput.value = parsed.category;
-      if (instInput) instInput.value = String(parsed.totalInstallments);
-
-      addTransaction({
-        description: parsed.description,
-        amount: parsed.amount,
-        type: parsed.type,
-        category: parsed.category,
-        date: todayISO(),
-        totalInstallments: parsed.totalInstallments,
-        isPaid: true
-      });
-
-      notifyUser(`Adicionado por voz: ${parsed.description} (${formatBRL(parsed.amount)}).`, 4000);
+      autoSubmitted = true;
+      const saved = submitVoiceTransactionAuto(parsed);
+      if (saved) {
+        notifyUser(`Enviado por voz: ${parsed.description} (${formatBRL(parsed.amount)}).`, 3500);
+      } else {
+        notifyUser('Lançamento já registrado.', 2500);
+      }
     };
 
     try {
@@ -1106,24 +1199,27 @@
     setVoiceRecordingUI(false);
 
     const voiceBtn = getVoiceButton();
-    if (voiceBtn && !voiceBtn.dataset.voiceBound) {
-      voiceBtn.dataset.voiceBound = '1';
-      voiceBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        if (state.isRecording) {
-          stopVoiceRecognition('done');
-        } else {
-          startVoiceRecognition();
-        }
-      });
+    if (voiceBtn) {
+      ensureVoiceWaveElement(voiceBtn);
+      if (!voiceBtn.dataset.voiceBound) {
+        voiceBtn.dataset.voiceBound = '1';
+        voiceBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          if (state.isRecording) {
+            stopVoiceRecognition('done');
+          } else {
+            startVoiceRecognition();
+          }
+        });
+      }
     }
 
-    // Fallback para botões com texto "falar" / "microfone" / "áudio" caso não tenham ID padrão
     document.querySelectorAll('button').forEach((btn) => {
       if (btn.dataset.voiceBound === '1') return;
       const label = `${btn.id || ''} ${btn.getAttribute('aria-label') || ''} ${btn.textContent || ''}`.toLowerCase();
       if (/\b(microfone|falar|áudio|audio|voz)\b/.test(label)) {
         btn.dataset.voiceBound = '1';
+        ensureVoiceWaveElement(btn);
         btn.addEventListener('click', (e) => {
           e.preventDefault();
           if (state.isRecording) {
@@ -1134,9 +1230,7 @@
         });
       }
     });
-  }
-
-  // --- PLANOS, ASSINATURAS, CHECKOUT (CARTÃO / PIX) E LGPD ---
+  }// --- PLANOS, ASSINATURAS, CHECKOUT (CARTÃO / PIX) E LGPD ---
   function resolvePlanKey(rawKey) {
     const k = String(rawKey || '').trim().toLowerCase();
     if (!k) return null;

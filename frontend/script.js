@@ -156,7 +156,9 @@ function renderBalanceEvolutionChart() {
       }
     }
 
-    ensureEditableMonthlyLimitControl();
+    if (typeof ensureEditableMonthlyLimitControl === 'function') {
+      ensureEditableMonthlyLimitControl();
+    }
     renderBalanceEvolutionChart();
   }
 
@@ -362,7 +364,7 @@ function renderBalanceEvolutionChart() {
     state.isRecording = Boolean(isRecording);
     ensureVoiceWaveStyles();
 
-    const btn = getVoiceButton();
+    const btn = typeof getVoiceButton === 'function' ? getVoiceButton() : null;
     const waveContainer =
       document.getElementById('voice-wave') ||
       document.querySelector('.voice-wave, [data-role="voice-wave"]');
@@ -571,7 +573,7 @@ function renderBalanceEvolutionChart() {
       activeRecognition = null;
     }
     setVoiceRecordingUI(false);
-    if (reason === 'cancel') {
+    if (reason === 'cancel' && typeof resetVoicePrompt === 'function') {
       resetVoicePrompt();
     }
   }
@@ -641,7 +643,7 @@ function renderBalanceEvolutionChart() {
       stopVoiceRecognition('done');
 
       if (!spoken || autoSubmitted) {
-        resetVoicePrompt();
+        if (typeof resetVoicePrompt === 'function') resetVoicePrompt();
         return;
       }
 
@@ -672,7 +674,7 @@ function renderBalanceEvolutionChart() {
   function initVoiceInput() {
     setVoiceRecordingUI(false);
 
-    const voiceBtn = getVoiceButton();
+    const voiceBtn = typeof getVoiceButton === 'function' ? getVoiceButton() : null;
     if (voiceBtn && !voiceBtn.dataset.voiceBound) {
       voiceBtn.dataset.voiceBound = '1';
       voiceBtn.addEventListener('click', (e) => {
@@ -1182,14 +1184,14 @@ function renderBalanceEvolutionChart() {
 
     listEl.innerHTML = state.goals
       .map((rawGoal) => {
-        const goal = normalizeGoal(rawGoal);
+        const goal = typeof normalizeGoal === 'function' ? normalizeGoal(rawGoal) : rawGoal;
         const target = Math.max(1, Number(goal.targetAmount) || 1);
         const current =
           goal.linkMode === 'balance'
             ? Math.max(0, balance)
             : goal.linkMode === 'income'
               ? Math.max(0, referenceIncome)
-              : Math.max(0, goal.savedAmount);
+              : Math.max(0, goal.savedAmount || 0);
         const pct = Math.min(100, Math.max(0, Math.round((current / target) * 100)));
         const currentText = state.hideBalance ? 'R$ ••••' : formatBRL(current);
         const targetText = state.hideBalance ? 'R$ ••••' : formatBRL(target);
@@ -1213,8 +1215,8 @@ function renderBalanceEvolutionChart() {
   }
 
   function renderAll() {
-    renderAuthVisibility();
-    toggleHideBalanceVisual();
+    if (typeof renderAuthVisibility === 'function') renderAuthVisibility();
+    if (typeof toggleHideBalanceVisual === 'function') toggleHideBalanceVisual();
     renderDashboard();
     renderTransactions();
     renderInstallments();
@@ -1852,11 +1854,11 @@ function renderBalanceEvolutionChart() {
     document.querySelectorAll('.nav-item[data-section]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
-        showSection(btn.dataset.section);
+        if (typeof showSection === 'function') showSection(btn.dataset.section);
       });
     });
 
-    const hideBtn = getHideBalanceButton();
+    const hideBtn = typeof getHideBalanceButton === 'function' ? getHideBalanceButton() : null;
     if (hideBtn) {
       hideBtn.addEventListener('click', (e) => {
         e.preventDefault();
@@ -1920,19 +1922,23 @@ function renderBalanceEvolutionChart() {
     }
 
     initPrintExport();
-    window.setGeminiKey = setGeminiApiKey;
+    if (typeof setGeminiApiKey === 'function') window.setGeminiKey = setGeminiApiKey;
   }
 
   document.addEventListener('DOMContentLoaded', () => {
-    loadState();
-    const dateInput = document.getElementById('date');
-    if (dateInput && !dateInput.value) dateInput.value = todayISO();
-    initNavigationAndActions();
-    initVoiceInput();
-    initSubscriptionPlans();
-    initReceiptScanner();
-    resetVoicePrompt();
-    showSection(state.activeSection || 'dashboard-section');
-    renderAll();
+    try {
+      if (typeof loadState === 'function') loadState();
+      const dateInput = document.getElementById('date');
+      if (dateInput && !dateInput.value && typeof todayISO === 'function') dateInput.value = todayISO();
+      initNavigationAndActions();
+      initVoiceInput();
+      initSubscriptionPlans();
+      initReceiptScanner();
+      if (typeof resetVoicePrompt === 'function') resetVoicePrompt();
+      if (typeof showSection === 'function') showSection(state.activeSection || 'dashboard-section');
+      renderAll();
+    } catch (err) {
+      console.error('Falha na inicialização do script.js:', err);
+    }
   });
 })();

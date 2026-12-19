@@ -68,6 +68,8 @@
   let lastReceiptTimestamp = 0;
   let voiceStatusTimer = null;
   let pendingCheckoutPlanKey = null;
+  let activeRecognition = null;
+  let voiceTranscriptBuffer = '';
 
   function getGeminiApiKey() {
     if (
@@ -106,12 +108,14 @@
           transactions: [...defaultState.transactions],
           goals: [...defaultState.goals]
         };
+        state.isRecording = false;
         return;
       }
       const parsed = JSON.parse(raw);
       state = {
         ...defaultState,
         ...parsed,
+        isRecording: false,
         subscription: parsed && typeof parsed.subscription === 'object' ? parsed.subscription : null,
         lgpdConsentLog: Array.isArray(parsed.lgpdConsentLog) ? parsed.lgpdConsentLog : [],
         transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
@@ -121,6 +125,7 @@
       console.error('Erro ao carregar estado:', err);
       state = {
         ...defaultState,
+        isRecording: false,
         lgpdConsentLog: [...defaultState.lgpdConsentLog],
         transactions: [...defaultState.transactions],
         goals: [...defaultState.goals]
@@ -279,6 +284,27 @@
     return `+${clean.slice(0, 2)} (••) •••••-${clean.slice(-4)}`;
   }
 
+  function getVoiceButton() {
+    return (
+      document.getElementById('voice-btn') ||
+      document.getElementById('mic-btn') ||
+      document.getElementById('btn-voice') ||
+      document.getElementById('toggle-voice-btn') ||
+      document.querySelector('[data-action="voice"], [data-action="toggle-voice"], [data-role="voice-btn"]')
+    );
+  }
+
+  function setVoiceRecordingUI(isRecording) {
+    state.isRecording = Boolean(isRecording);
+    const btn = getVoiceButton();
+    if (btn) {
+      btn.classList.toggle('is-recording', state.isRecording);
+      btn.classList.toggle('recording', state.isRecording);
+      btn.setAttribute('aria-pressed', state.isRecording ? 'true' : 'false');
+      btn.disabled = false;
+    }
+  }
+
   function resetVoicePrompt() {
     if (voiceStatusTimer) {
       clearTimeout(voiceStatusTimer);
@@ -288,11 +314,11 @@
       document.getElementById('voice-status') ||
       document.getElementById('voice-prompt') ||
       document.querySelector('[data-role="voice-prompt"]');
-    if (promptEl) {
+    if (promptEl && !state.isRecording) {
       promptEl.textContent = VOICE_CTA_TEXT;
     }
     const resultBox = document.getElementById('voice-result');
-    if (resultBox) {
+    if (resultBox && !state.isRecording) {
       resultBox.style.display = 'none';
     }
   }
@@ -311,7 +337,7 @@
 
     if (statusEl) {
       statusEl.textContent = message;
-      if (autoResetMs > 0) {
+      if (autoResetMs > 0 && !state.isRecording) {
         voiceStatusTimer = setTimeout(() => {
           resetVoicePrompt();
         }, autoResetMs);
@@ -807,7 +833,310 @@
         }
       });
     });
-  }// --- PLANOS, ASSINATURAS, CHECKOUT E LGPD (INTERFACE ENXUTA) ---
+  }// --- RECONHECIMENTO DE VOZ (PRECISÃO PT-BR + DESTRAVAMENTO) ---
+  function normalizeVoiceNumberWords(raw) {
+    let txt = String(raw || '').toLowerCase();
+
+    const units = {
+      zero: 0, um: 1, uma: 1, dois: 2, duas: 2, três: 3, tres: 3,
+      quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9,
+      dez: 10, onze: 11, doze: 12, treze: 13, quatorze: 14, catorze: 14,
+      quinze: 15, dezesseis: 16, dezessete: 17, dezoito: 18, dezenove: 19
+    };
+    const tens = {
+      vinte: 20, trinta: 30, quarenta: 40, cinquenta: 50,
+      sessenta: 60, setenta: 70, oitenta: 80, noventa: 90
+    };
+    const hundreds = {
+      cem: 100, cento: 100, duzentos: 200, duzentas: 200,
+      trezentos: 300, trezentas: 300, quatrocentos: 400, quatrocentas: 400,
+      quinhentos: 500, quinhentas: 500, seiscentos: 600, seiscentas: 600,
+      setecentos: 700, setecentas: 700, oitocentos: 800, oitocentas: 800,
+      novecentos: 900, novecentas: 900
+    };
+
+    txt = txt
+      .replace(/\brs\b|\breais?\b|\b real\b/gi, ' ')
+      .replace(/\bcentavos?\b/gi, ' ')
+      .replace(/\bvírgula\b|\bvirgula\b/gi, ',')
+      .replace(/\be\s+meio\b/gi, ',50')
+      .replace(/\bmeia\b/gi, ',50');
+
+    // Converte padrões simples de "mil" (ex: "dois mil" -> "2000", "mil" -> "1000")
+    txt = txt.replace(
+      /\b(?:(um|uma|dois|duas|três|tres|quatro|cinco|seis|sete|oito|nove|\d+)\s+)?mil\b/gi,
+      (_, mult) => {
+        const m = mult ? (units[mult.toLowerCase()] ?? parseInt(mult, 10)) : 1;
+        return String((Number.isFinite(m) ? m : 1) * 1000);
+      }
+    );
+
+    // Converte centenas + dezenas + unidades por extenso
+    const wordTokens = Object.keys({ ...hundreds, ...tens, ...units }).join('|');
+    const comboRegex = new RegExp(`\\b(?:${wordTokens})(?:\\s+(?:e\\s+)?(?:${wordTokens}))*\\b`, 'gi');
+    txt = txt.replace(comboRegex, (match) => {
+      const parts = match
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((p) => p && p !== 'e');
+      let total = 0;
+      let hasAny = false;
+      for (const p of parts) {
+        if (hundreds[p] !== undefined) {
+          total += hundreds[p];
+          hasAny = true;
+        } else if (tens[p] !== undefined) {
+          total += tens[p];
+          hasAny = true;
+        } else if (units[p] !== undefined) {
+          total += units[p];
+          hasAny = true;
+        }
+      }
+      return hasAny ? String(total) : match;
+    });
+
+    return txt;
+  }
+
+  function parseVoiceTransaction(rawTranscript) {
+    const original = String(rawTranscript || '').trim();
+    if (!original) return null;
+
+    const normalized = normalizeVoiceNumberWords(original);
+
+    let type = 'expense';
+    if (/\b(recebi|salário|salario|entrada|ganhei|freela|pix\s+recebido|venda)\b/i.test(normalized)) {
+      type = 'income';
+    } else if (/\b(investi|investimento|tesouro|cdb|ação|acao|ações|acoes|fii|cripto)\b/i.test(normalized)) {
+      type = 'investment';
+    }
+
+    const totalInstallments = detectInstallmentsFromText(normalized);
+
+    // Remove menção explícita de parcelas antes de ler o valor (ex: "em 3 vezes")
+    const withoutInstallments = normalized.replace(
+      /\b(?:em|de|parcelado\s+em|até)?\s*\d{1,2}\s*(?:x|vezes|parcelas?)\b/gi,
+      ' '
+    );
+
+    const moneyMatches = [
+      ...withoutInstallments.matchAll(
+        /(?:r\$\s*)?(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/gi
+      )
+    ];
+
+    let amount = 0;
+    for (const m of moneyMatches) {
+      const candidate = sanitizeReceiptAmount(parseCurrencyInput(m[1]));
+      if (candidate !== null && candidate > amount) {
+        amount = candidate;
+      }
+    }
+
+    if (!amount || amount <= 0) return null;
+
+    let category = 'Outros';
+    if (/\b(mercado|supermercado|feira|padaria|açougue|acougue|hortifruti)\b/i.test(normalized)) {
+      category = 'Alimentação';
+    } else if (/\b(uber|99|gasolina|combustível|combustivel|ônibus|onibus|metrô|metro|estacionamento)\b/i.test(normalized)) {
+      category = 'Transporte';
+    } else if (/\b(aluguel|condomínio|condominio|luz|energia|água|agua|internet|gás|gas)\b/i.test(normalized)) {
+      category = 'Moradia';
+    } else if (/\b(farmácia|farmacia|médico|medico|consulta|exame|remédio|remedio)\b/i.test(normalized)) {
+      category = 'Saúde';
+    } else if (type === 'income') {
+      category = 'Receita';
+    } else if (type === 'investment') {
+      category = 'Investimentos';
+    }
+
+    const description = original
+      .replace(/\b(gastei|paguei|comprei|recebi|ganhei|investi|no\s+crédito|no\s+debito|no\s+débito|no\s+pix|em\s+\d+\s*(?:x|vezes|parcelas?))\b/gi, ' ')
+      .replace(/\b(?:r\$\s*)?\d+(?:[.,]\d{1,2})?\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || (type === 'income' ? 'Entrada por Voz' : 'Lançamento por Voz');
+
+    return {
+      description: description.slice(0, 60),
+      amount,
+      type,
+      category,
+      totalInstallments
+    };
+  }
+
+  function showVoiceResultPreview(transcript, parsed) {
+    const resultBox = document.getElementById('voice-result');
+    if (!resultBox) return;
+    resultBox.style.display = 'block';
+    if (parsed) {
+      resultBox.textContent =
+        `"${transcript}" → ${parsed.description} (${formatBRL(parsed.amount)}${parsed.totalInstallments > 1 ? ` em ${parsed.totalInstallments}x` : ''})`;
+    } else {
+      resultBox.textContent = `"${transcript}"`;
+    }
+  }
+
+  function stopVoiceRecognition(reason = 'done') {
+    if (activeRecognition) {
+      try {
+        activeRecognition.onresult = null;
+        activeRecognition.onerror = null;
+        activeRecognition.onend = null;
+        activeRecognition.stop();
+      } catch (_) {}
+      activeRecognition = null;
+    }
+    setVoiceRecordingUI(false);
+    if (reason === 'cancel') {
+      resetVoicePrompt();
+    }
+  }
+
+  function startVoiceRecognition() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setVoiceRecordingUI(false);
+      notifyUser('Reconhecimento de voz não suportado neste navegador.', 4000);
+      return;
+    }
+
+    // Garante que não fique preso se já havia instância aberta
+    if (state.isRecording || activeRecognition) {
+      stopVoiceRecognition('done');
+      return;
+    }
+
+    voiceTranscriptBuffer = '';
+    const rec = new SpeechRec();
+    rec.lang = 'pt-BR';
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.maxAlternatives = 1;
+    activeRecognition = rec;
+
+    setVoiceRecordingUI(true);
+    notifyUser('Ouvindo... fale valor, descrição e parcelas.', 0);
+
+    rec.onresult = (event) => {
+      let interim = '';
+      let finalText = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const res = event.results[i];
+        const txt = (res && res[0] && res[0].transcript) || '';
+        if (res.isFinal) {
+          finalText += txt;
+        } else {
+          interim += txt;
+        }
+      }
+      const combined = (finalText || interim).trim();
+      if (combined) {
+        voiceTranscriptBuffer = combined;
+        showVoiceResultPreview(combined, parseVoiceTransaction(combined));
+      }
+    };
+
+    rec.onerror = (event) => {
+      const code = (event && event.error) || 'unknown';
+      stopVoiceRecognition('error');
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        notifyUser('Permissão do microfone bloqueada no navegador.', 4500);
+      } else if (code === 'no-speech') {
+        notifyUser('Nenhuma fala detectada. Tente novamente.', 3500);
+      } else if (code === 'network') {
+        notifyUser('Falha de rede no reconhecimento de voz.', 3500);
+      } else {
+        notifyUser('Não foi possível capturar o áudio. Tente de novo.', 3500);
+      }
+    };
+
+    rec.onend = () => {
+      const spoken = String(voiceTranscriptBuffer || '').trim();
+      voiceTranscriptBuffer = '';
+      stopVoiceRecognition('done');
+
+      if (!spoken) {
+        resetVoicePrompt();
+        return;
+      }
+
+      const parsed = parseVoiceTransaction(spoken);
+      if (!parsed || parsed.amount <= 0) {
+        notifyUser(`Ouvi "${spoken}", mas não identifiquei o valor.`, 4000);
+        return;
+      }
+
+      const descInput = document.getElementById('description');
+      const amtInput = document.getElementById('amount');
+      const typeInput = document.getElementById('type');
+      const catInput = document.getElementById('category');
+      const instInput = document.getElementById('installments');
+
+      if (descInput) descInput.value = parsed.description;
+      if (amtInput) amtInput.value = parsed.amount.toFixed(2);
+      if (typeInput) typeInput.value = parsed.type;
+      if (catInput) catInput.value = parsed.category;
+      if (instInput) instInput.value = String(parsed.totalInstallments);
+
+      addTransaction({
+        description: parsed.description,
+        amount: parsed.amount,
+        type: parsed.type,
+        category: parsed.category,
+        date: todayISO(),
+        totalInstallments: parsed.totalInstallments,
+        isPaid: true
+      });
+
+      notifyUser(`Adicionado por voz: ${parsed.description} (${formatBRL(parsed.amount)}).`, 4000);
+    };
+
+    try {
+      rec.start();
+    } catch (err) {
+      console.error('Erro ao iniciar reconhecimento de voz:', err);
+      stopVoiceRecognition('error');
+      notifyUser('Erro ao destravar o microfone. Recarregue se persistir.', 4000);
+    }
+  }
+
+  function initVoiceInput() {
+    setVoiceRecordingUI(false);
+
+    const voiceBtn = getVoiceButton();
+    if (voiceBtn && !voiceBtn.dataset.voiceBound) {
+      voiceBtn.dataset.voiceBound = '1';
+      voiceBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        if (state.isRecording) {
+          stopVoiceRecognition('done');
+        } else {
+          startVoiceRecognition();
+        }
+      });
+    }
+
+    // Fallback para botões com texto "falar" / "microfone" / "áudio" caso não tenham ID padrão
+    document.querySelectorAll('button').forEach((btn) => {
+      if (btn.dataset.voiceBound === '1') return;
+      const label = `${btn.id || ''} ${btn.getAttribute('aria-label') || ''} ${btn.textContent || ''}`.toLowerCase();
+      if (/\b(microfone|falar|áudio|audio|voz)\b/.test(label)) {
+        btn.dataset.voiceBound = '1';
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          if (state.isRecording) {
+            stopVoiceRecognition('done');
+          } else {
+            startVoiceRecognition();
+          }
+        });
+      }
+    });
+  }
+
+  // --- PLANOS, ASSINATURAS, CHECKOUT (CARTÃO / PIX) E LGPD ---
   function resolvePlanKey(rawKey) {
     const k = String(rawKey || '').trim().toLowerCase();
     if (!k) return null;
@@ -839,18 +1168,20 @@
     return entry;
   }
 
-  function buildSubscriptionRecord({ planKey, email, phone, consentAccepted }) {
+  function buildSubscriptionRecord({ planKey, email, phone, paymentMethod, consentAccepted }) {
     const rule = PLAN_RULES[planKey] || PLAN_RULES.monthly;
     const startDate = todayISO();
     const expirationDate = addDaysISO(startDate, rule.durationDays);
     const alertDate = addDaysISO(startDate, rule.alertOnDay);
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanPhone = normalizePhoneBR(phone);
+    const method = paymentMethod === 'pix' ? 'pix' : 'card';
 
     return {
       subscriptionId: `sub_${Date.now()}`,
       planId: rule.id,
       planLabel: rule.label,
+      paymentMethod: method,
       status: 'active_pending_backend_sync',
       startDate,
       alertDate,
@@ -879,6 +1210,7 @@
     const payload = {
       subscriptionId: subscriptionRecord.subscriptionId,
       planId: subscriptionRecord.planId,
+      paymentMethod: subscriptionRecord.paymentMethod,
       startDate: subscriptionRecord.startDate,
       alertDate: subscriptionRecord.alertDate,
       expirationDate: subscriptionRecord.expirationDate,
@@ -963,6 +1295,24 @@
     notifyUser('Dados locais removidos.', 2500);
   }
 
+  function updatePaymentMethodUI(method) {
+    const cleanMethod = method === 'pix' ? 'pix' : 'card';
+    const methodInput = document.getElementById('checkout-payment-method');
+    if (methodInput) methodInput.value = cleanMethod;
+
+    const cardBox = document.getElementById('checkout-card-fields');
+    const pixBox = document.getElementById('checkout-pix-info');
+    if (cardBox) cardBox.style.display = cleanMethod === 'card' ? 'grid' : 'none';
+    if (pixBox) pixBox.style.display = cleanMethod === 'pix' ? 'block' : 'none';
+
+    document.querySelectorAll('[data-payment-method]').forEach((btn) => {
+      const active = btn.dataset.paymentMethod === cleanMethod;
+      btn.style.borderColor = active ? '#fbbf24' : 'rgba(148,163,184,0.3)';
+      btn.style.background = active ? 'rgba(245,158,11,0.16)' : 'rgba(2,6,23,0.45)';
+      btn.style.color = active ? '#fde68a' : '#cbd5e1';
+    });
+  }
+
   function openPlanCheckout(rawPlanKey) {
     const planKey = resolvePlanKey(rawPlanKey) || 'monthly';
     pendingCheckoutPlanKey = planKey;
@@ -981,6 +1331,8 @@
     if (titleEl) titleEl.textContent = rule.label;
     if (ruleEl) ruleEl.textContent = rule.summary;
     if (planInput) planInput.value = planKey;
+
+    updatePaymentMethodUI('card');
 
     const phoneInput =
       document.getElementById('checkout-phone') ||
@@ -1024,6 +1376,8 @@
 
     const planInput = document.getElementById('checkout-plan-input');
     const planKey = resolvePlanKey((planInput && planInput.value) || pendingCheckoutPlanKey) || 'monthly';
+    const methodEl = document.getElementById('checkout-payment-method');
+    const paymentMethod = methodEl && methodEl.value === 'pix' ? 'pix' : 'card';
 
     const phoneEl =
       document.getElementById('checkout-phone') ||
@@ -1062,6 +1416,7 @@
       planKey,
       email: rawEmail,
       phone: rawPhone,
+      paymentMethod,
       consentAccepted: true
     });
 
@@ -1072,7 +1427,7 @@
       email: record.contact.email,
       phone: record.contact.whatsapp,
       planId: record.planId,
-      notes: `Aviso em ${formatDateBR(record.alertDate)}`
+      notes: `Pagamento: ${paymentMethod.toUpperCase()} • Aviso em ${formatDateBR(record.alertDate)}`
     });
     saveState();
 
@@ -1084,10 +1439,14 @@
 
     closePlanCheckout();
     renderSubscriptionsSection();
-    notifyUser(`${record.planLabel} ativado! Aviso em ${formatDateBR(record.alertDate)}.`, 4000);
+    notifyUser(
+      paymentMethod === 'pix'
+        ? `Pix gerado para ${record.planLabel}! Aviso em ${formatDateBR(record.alertDate)}.`
+        : `${record.planLabel} ativado! Aviso em ${formatDateBR(record.alertDate)}.`,
+      4000
+    );
   }
 
-  // Interface limpa: banner amarelo colado ao botão de 7 dias, sem botões duplicados e LGPD discreta na base
   function ensureSubscriptionsUI() {
     const section =
       document.getElementById('subscriptions-section') ||
@@ -1101,69 +1460,80 @@
       host.style.cssText = 'width: 100%; margin-top: 10px; display: flex; flex-direction: column; gap: 12px;';
 
       host.innerHTML = `
-        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 12px 14px; border-radius: 12px; background: #f59e0b; color: #1e293b; box-shadow: 0 4px 14px rgba(245,158,11,0.28);">
-          <div style="font-size: 0.92rem; font-weight: 800; letter-spacing: -0.01em;">
-            Teste grátis por 7 dias
-          </div>
-          <button type="button" data-plan="trial_7d" style="padding: 8px 16px; border-radius: 8px; border: none; background: #0f172a; color: #fbbf24; font-size: 0.85rem; font-weight: 800; cursor: pointer; white-space: nowrap;">
-            Ativar grátis
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 12px 14px; border-radius: 12px; background: #f59e0b; color: #0f172a; box-shadow: 0 4px 14px rgba(245,158,11,0.28);">
+          <div style="font-size: 0.92rem; font-weight: 800;">Teste grátis por 7 dias</div>
+          <button type="button" data-plan="trial_7d" style="padding: 8px 16px; border-radius: 8px; border: none; background: #0f172a; color: #fbbf24; font-size: 0.84rem; font-weight: 800; cursor: pointer;">
+            Fazer upgrade
           </button>
         </div>
 
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px;">
           <button type="button" data-plan="monthly" style="padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(59,130,246,0.45); background: rgba(37,99,235,0.16); color: #f8fafc; font-weight: 700; font-size: 0.9rem; cursor: pointer; text-align: left;">
             Plano Mensal
-            <span style="display: block; font-size: 0.75rem; font-weight: 400; color: #94a3b8; margin-top: 2px;">Ir para checkout →</span>
+            <span style="display: block; font-size: 0.74rem; font-weight: 400; color: #94a3b8; margin-top: 2px;">Cartão ou Pix →</span>
           </button>
           <button type="button" data-plan="annual" style="padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(148,163,184,0.28); background: rgba(15,23,42,0.5); color: #f8fafc; font-weight: 700; font-size: 0.9rem; cursor: pointer; text-align: left;">
             Plano Anual
-            <span style="display: block; font-size: 0.75rem; font-weight: 400; color: #94a3b8; margin-top: 2px;">Ir para checkout →</span>
+            <span style="display: block; font-size: 0.74rem; font-weight: 400; color: #94a3b8; margin-top: 2px;">Cartão ou Pix →</span>
           </button>
         </div>
 
-        <form id="plan-checkout-modal" style="display: none; border: 1px solid rgba(59,130,246,0.45); border-radius: 12px; padding: 14px; background: rgba(15,23,42,0.78); flex-direction: column; gap: 10px;">
+        <form id="plan-checkout-modal" style="display: none; border: 1px solid rgba(245,158,11,0.45); border-radius: 12px; padding: 14px; background: rgba(15,23,42,0.82); flex-direction: column; gap: 10px;">
           <input type="hidden" id="checkout-plan-input" value="monthly" />
+          <input type="hidden" id="checkout-payment-method" value="card" />
+
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
             <div>
               <strong id="checkout-selected-plan-title" style="font-size: 0.96rem;">Checkout</strong>
-              <span id="checkout-selected-plan-rule" style="display: block; font-size: 0.75rem; color: #94a3b8; margin-top: 2px;"></span>
+              <span id="checkout-selected-plan-rule" style="display: block; font-size: 0.74rem; color: #94a3b8; margin-top: 2px;"></span>
             </div>
-            <button type="button" id="cancel-plan-checkout-btn" style="background: transparent; border: 1px solid rgba(148,163,184,0.3); color: #cbd5e1; border-radius: 6px; padding: 4px 9px; font-size: 0.75rem; cursor: pointer;">Fechar</button>
+            <button type="button" id="cancel-plan-checkout-btn" style="background: transparent; border: 1px solid rgba(148,163,184,0.3); color: #cbd5e1; border-radius: 6px; padding: 4px 9px; font-size: 0.74rem; cursor: pointer;">Fechar</button>
+          </div>
+
+          <div style="display: flex; gap: 8px;">
+            <button type="button" data-payment-method="card" style="flex: 1; padding: 8px 10px; border-radius: 8px; border: 1px solid #fbbf24; background: rgba(245,158,11,0.16); color: #fde68a; font-size: 0.82rem; font-weight: 700; cursor: pointer;">Cartão</button>
+            <button type="button" data-payment-method="pix" style="flex: 1; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.45); color: #cbd5e1; font-size: 0.82rem; font-weight: 700; cursor: pointer;">Pix</button>
+          </div>
+
+          <div id="checkout-card-fields" style="display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8px;">
+            <input type="text" inputmode="numeric" placeholder="Número do cartão" style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.65); color: #f8fafc; font-size: 0.82rem;" />
+            <input type="text" inputmode="numeric" placeholder="MM/AA" style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.65); color: #f8fafc; font-size: 0.82rem;" />
+            <input type="text" inputmode="numeric" placeholder="CVV" style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.65); color: #f8fafc; font-size: 0.82rem;" />
+          </div>
+
+          <div id="checkout-pix-info" style="display: none; padding: 8px 10px; border-radius: 8px; border: 1px dashed rgba(52,211,153,0.45); background: rgba(16,185,129,0.08); color: #6ee7b7; font-size: 0.78rem;">
+            Pagamento instantâneo via Pix liberado após confirmar seus dados abaixo.
           </div>
 
           <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px;">
-            <input id="checkout-phone" type="tel" required placeholder="WhatsApp com DDD" style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.65); color: #f8fafc; font-size: 0.85rem;" />
-            <input id="checkout-email" type="email" required placeholder="Seu e-mail" style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.65); color: #f8fafc; font-size: 0.85rem;" />
+            <input id="checkout-phone" type="tel" required placeholder="WhatsApp com DDD" style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.65); color: #f8fafc; font-size: 0.84rem;" />
+            <input id="checkout-email" type="email" required placeholder="Seu e-mail" style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.65); color: #f8fafc; font-size: 0.84rem;" />
           </div>
 
-          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; pt: 2px;">
-            <button type="submit" id="confirm-plan-checkout-btn" style="padding: 8px 16px; border-radius: 8px; border: none; background: #10b981; color: #052e16; font-size: 0.84rem; font-weight: 800; cursor: pointer;">
-              Continuar
-            </button>
-          </div>
+          <button type="submit" id="confirm-plan-checkout-btn" style="align-self: flex-start; padding: 8px 18px; border-radius: 8px; border: none; background: #f59e0b; color: #0f172a; font-size: 0.84rem; font-weight: 800; cursor: pointer;">
+            Confirmar
+          </button>
 
-          <label style="display: flex; align-items: flex-start; gap: 6px; font-size: 0.71rem; color: #94a3b8; line-height: 1.35; cursor: pointer; margin-top: 2px; border-top: 1px solid rgba(148,163,184,0.14); padding-top: 8px;">
+          <label style="display: flex; align-items: flex-start; gap: 6px; font-size: 0.7rem; color: #94a3b8; line-height: 1.35; cursor: pointer; border-top: 1px solid rgba(148,163,184,0.14); padding-top: 8px;">
             <input id="checkout-lgpd-consent" type="checkbox" required style="margin-top: 2px; transform: scale(0.9);" />
-            <span>
-              LGPD: autorizo o uso do WhatsApp e e-mail apenas para avisos de vencimento do plano, podendo cancelar quando quiser.
-            </span>
+            <span>LGPD: autorizo o uso do WhatsApp e e-mail apenas para avisos de vencimento.</span>
           </label>
         </form>
 
-        <div id="subscription-status-card" style="font-size: 0.76rem; color: #94a3b8;"></div>
+        <div id="subscription-status-card" style="font-size: 0.74rem; color: #94a3b8;"></div>
       `;
 
       section.appendChild(host);
 
+      host.querySelectorAll('[data-payment-method]').forEach((btn) => {
+        btn.addEventListener('click', () => updatePaymentMethodUI(btn.dataset.paymentMethod));
+      });
+
       const cancelBtn = document.getElementById('cancel-plan-checkout-btn');
-      if (cancelBtn) {
-        cancelBtn.addEventListener('click', closePlanCheckout);
-      }
+      if (cancelBtn) cancelBtn.addEventListener('click', closePlanCheckout);
 
       const checkoutForm = document.getElementById('plan-checkout-modal');
-      if (checkoutForm) {
-        checkoutForm.addEventListener('submit', handlePlanCheckoutSubmit);
-      }
+      if (checkoutForm) checkoutForm.addEventListener('submit', handlePlanCheckoutSubmit);
     }
   }
 
@@ -1175,7 +1545,7 @@
     const sub = state.subscription;
     if (!sub) {
       card.innerHTML =
-        '<div style="font-size: 0.72rem; color: #64748b; padding: 2px 0;">Dados protegidos conforme LGPD. Avisos de vencimento enviados apenas após ativação.</div>';
+        '<div style="font-size: 0.7rem; color: #64748b;">LGPD: dados protegidos e usados apenas para avisos de vencimento.</div>';
       return;
     }
 
@@ -1187,34 +1557,29 @@
       : escapeHtml((sub.contact && sub.contact.whatsapp) || '-');
 
     const optedOut = Boolean(sub.notifications && sub.notifications.optedOut);
-    const alertStatusText = optedOut
-      ? 'Avisos revogados'
-      : `Alerta em ${formatDateBR(sub.alertDate)}`;
+    const alertStatusText = optedOut ? 'Avisos revogados' : `Alerta em ${formatDateBR(sub.alertDate)}`;
+    const methodLabel = sub.paymentMethod === 'pix' ? 'Pix' : 'Cartão';
 
     card.innerHTML = `
       <div style="border: 1px solid rgba(148,163,184,0.18); border-radius: 10px; padding: 10px 12px; background: rgba(15,23,42,0.35); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-        <div style="font-size: 0.76rem; color: #cbd5e1; line-height: 1.4;">
-          <strong>${escapeHtml(sub.planLabel)}</strong> • ${escapeHtml(alertStatusText)} • ${phoneDisplay} / ${emailDisplay}
+        <div style="font-size: 0.74rem; color: #cbd5e1;">
+          <strong>${escapeHtml(sub.planLabel)}</strong> (${methodLabel}) • ${escapeHtml(alertStatusText)} • ${phoneDisplay} / ${emailDisplay}
         </div>
-        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+        <div style="display: flex; gap: 8px;">
           ${
             !optedOut
-              ? '<button type="button" id="revoke-lgpd-consent-btn" style="background: transparent; border: none; color: #fbbf24; font-size: 0.72rem; text-decoration: underline; cursor: pointer; padding: 0;">Revogar avisos</button>'
+              ? '<button type="button" id="revoke-lgpd-consent-btn" style="background: transparent; border: none; color: #fbbf24; font-size: 0.7rem; text-decoration: underline; cursor: pointer; padding: 0;">Revogar avisos</button>'
               : ''
           }
-          <button type="button" id="erase-local-sub-btn" style="background: transparent; border: none; color: #f87171; font-size: 0.72rem; text-decoration: underline; cursor: pointer; padding: 0;">Apagar dados</button>
+          <button type="button" id="erase-local-sub-btn" style="background: transparent; border: none; color: #f87171; font-size: 0.7rem; text-decoration: underline; cursor: pointer; padding: 0;">Apagar dados</button>
         </div>
       </div>
     `;
 
     const revokeBtn = document.getElementById('revoke-lgpd-consent-btn');
-    if (revokeBtn) {
-      revokeBtn.addEventListener('click', revokeLgpdNotificationConsent);
-    }
+    if (revokeBtn) revokeBtn.addEventListener('click', revokeLgpdNotificationConsent);
     const eraseBtn = document.getElementById('erase-local-sub-btn');
-    if (eraseBtn) {
-      eraseBtn.addEventListener('click', clearLocalSubscriptionAndLogs);
-    }
+    if (eraseBtn) eraseBtn.addEventListener('click', clearLocalSubscriptionAndLogs);
   }
 
   function initSubscriptionPlans() {
@@ -1629,9 +1994,7 @@
 
   function pickBestAmountFromOCRText(text, installments) {
     const paidStrict = extractPaidValueFromReceiptText(text);
-    if (paidStrict !== null) {
-      return paidStrict;
-    }
+    if (paidStrict !== null) return paidStrict;
 
     const lines = String(text || '')
       .split(/\r?\n/)
@@ -1679,13 +2042,8 @@
       }
     }
 
-    if (priorityAmounts.length) {
-      return Math.max(...priorityAmounts);
-    }
-
-    if (fallbackAmounts.length) {
-      return Math.max(...fallbackAmounts);
-    }
+    if (priorityAmounts.length) return Math.max(...priorityAmounts);
+    if (fallbackAmounts.length) return Math.max(...fallbackAmounts);
 
     if (installments > 1) {
       for (const line of lines) {
@@ -1722,9 +2080,7 @@
     const amount = pickBestAmountFromOCRText(text, installments);
 
     let description = 'Compra via Comprovante';
-    if (/mercado\s*pago/i.test(text)) {
-      description = 'Mercado Pago';
-    }
+    if (/mercado\s*pago/i.test(text)) description = 'Mercado Pago';
 
     return {
       amount,
@@ -1739,9 +2095,7 @@
     const { blob: lightBlob, mimeType } = await shrinkImageLeve(file);
     const apiKey = getGeminiApiKey();
 
-    if (!apiKey) {
-      return await extractReceiptWithOCR(lightBlob);
-    }
+    if (!apiKey) return await extractReceiptWithOCR(lightBlob);
 
     try {
       const base64Data = await blobToBase64(lightBlob);
@@ -1758,19 +2112,13 @@
             contents: [
               {
                 parts: [
-                  {
-                    inline_data: {
-                      mime_type: mimeType,
-                      data: base64Data
-                    }
-                  },
+                  { inline_data: { mime_type: mimeType, data: base64Data } },
                   {
                     text:
-                      'Extraia os dados financeiros deste comprovante ou nota/requisição.\n' +
-                      'Regras:\n' +
-                      '- "amount": valor monetário final/total da operação como número (ex.: 4378.00 ou 9.85). Nunca use datas, horários, anos de calendário, CPF, CNPJ, chave de acesso, protocolo ou NSU.\n' +
+                      'Extraia os dados financeiros deste comprovante.\n' +
+                      '- "amount": valor total como número.\n' +
                       '- "installments": quantidade de parcelas (1 se à vista).\n' +
-                      '- "description": nome curto do estabelecimento, emissor ou meio de pagamento.\n' +
+                      '- "description": nome curto do estabelecimento ou meio de pagamento.\n' +
                       'Responda apenas em JSON válido.'
                   }
                 ]
@@ -1794,10 +2142,7 @@
       );
 
       clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        throw new Error(`Falha na API Gemini (${response.status})`);
-      }
+      if (!response.ok) throw new Error(`Falha na API Gemini (${response.status})`);
 
       const data = await response.json();
       const rawText =
@@ -1816,9 +2161,7 @@
       const installments = Math.max(1, Math.min(120, parseInt(parsed.installments, 10) || 1));
       const description = String(parsed.description || '').trim() || 'Compra via Comprovante';
 
-      if (amount <= 0) {
-        return await extractReceiptWithOCR(lightBlob);
-      }
+      if (amount <= 0) return await extractReceiptWithOCR(lightBlob);
 
       return {
         amount,
@@ -1841,22 +2184,11 @@
     const installmentsInput = document.getElementById('installments');
 
     const safeAmount = sanitizeReceiptAmount(parsed && parsed.amount);
-
-    if (descInput && parsed.description) {
-      descInput.value = parsed.description;
-    }
-    if (amountInput && safeAmount !== null && safeAmount > 0) {
-      amountInput.value = safeAmount.toFixed(2);
-    }
-    if (dateInput && !dateInput.value) {
-      dateInput.value = todayISO();
-    }
-    if (typeSelect) {
-      typeSelect.value = 'expense';
-    }
-    if (installmentsInput) {
-      installmentsInput.value = String(parsed.installments || 1);
-    }
+    if (descInput && parsed.description) descInput.value = parsed.description;
+    if (amountInput && safeAmount !== null && safeAmount > 0) amountInput.value = safeAmount.toFixed(2);
+    if (dateInput && !dateInput.value) dateInput.value = todayISO();
+    if (typeSelect) typeSelect.value = 'expense';
+    if (installmentsInput) installmentsInput.value = String(parsed.installments || 1);
   }
 
   async function handleReceiptFile(file) {
@@ -1881,25 +2213,13 @@
       const descEl = document.getElementById('description');
       const instEl = document.getElementById('installments');
 
-      const finalDescription =
-        (descEl && descEl.value && descEl.value.trim()) ||
-        parsed.description ||
-        'Compra via Comprovante';
-      const finalCategory = (catEl && catEl.value) || 'Outros';
-      const finalDate = (dateEl && dateEl.value) || todayISO();
-      const finalType = (typeEl && typeEl.value) || 'expense';
-      const finalInstallments = Math.max(
-        1,
-        parseInt((instEl && instEl.value) || parsed.installments || 1, 10) || 1
-      );
-
       const created = addTransaction({
-        description: finalDescription,
+        description: (descEl && descEl.value && descEl.value.trim()) || parsed.description || 'Compra via Comprovante',
         amount: safeAmount,
-        type: finalType,
-        category: finalCategory,
-        date: finalDate,
-        totalInstallments: finalInstallments,
+        type: (typeEl && typeEl.value) || 'expense',
+        category: (catEl && catEl.value) || 'Outros',
+        date: (dateEl && dateEl.value) || todayISO(),
+        totalInstallments: Math.max(1, parseInt((instEl && instEl.value) || parsed.installments || 1, 10) || 1),
         isPaid: true
       });
 
@@ -1957,12 +2277,9 @@
       }
     };
 
-    const explicitButtons = document.querySelectorAll(
+    document.querySelectorAll(
       '#print-btn, #export-pdf-btn, #export-print-btn, #btn-print, #btn-export-pdf, [data-action="print"], [data-action="export-pdf"]'
-    );
-    explicitButtons.forEach((btn) => {
-      btn.addEventListener('click', triggerPrint);
-    });
+    ).forEach((btn) => btn.addEventListener('click', triggerPrint));
 
     document.querySelectorAll('button, a').forEach((el) => {
       const txt = (el.textContent || '').trim().toLowerCase();
@@ -2053,10 +2370,9 @@
   document.addEventListener('DOMContentLoaded', () => {
     loadState();
     const dateInput = document.getElementById('date');
-    if (dateInput && !dateInput.value) {
-      dateInput.value = todayISO();
-    }
+    if (dateInput && !dateInput.value) dateInput.value = todayISO();
     initNavigationAndActions();
+    initVoiceInput();
     initSubscriptionPlans();
     initReceiptScanner();
     resetVoicePrompt();

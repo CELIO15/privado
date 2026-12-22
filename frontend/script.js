@@ -2013,4 +2013,3 @@ function renderBalanceEvolutionChart() {
       console.error('Falha na inicialização do script.js:', err);
     }
   });
-})();

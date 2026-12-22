@@ -1,399 +1,4 @@
-(() => {
-  'use strict';
-
-  const STORAGE_KEY = 'meu_financeiro_state_v1';
-  const GEMINI_KEY_STORAGE = 'meu_financeiro_gemini_key_v1';
-  const SUBSCRIPTION_ENDPOINT = '/api/subscriptions/checkout';
-  const LGPD_OPT_OUT_ENDPOINT = '/api/subscriptions/opt-out';
-  const LGPD_POLICY_VERSION = '2026.1-lgpd';
-  const MAX_IMAGE_SIDE = 960;
-  const JPEG_QUALITY = 0.68;
-  const VOICE_CTA_TEXT = 'Toque no microfone e fale seus valores';
-
-  const PLAN_RULES = {
-    trial_7d: {
-      id: 'trial_7d',
-      label: 'Teste Grátis (7 dias)',
-      durationDays: 7,
-      alertDaysBefore: 1,
-      alertOnDay: 6,
-      channels: ['whatsapp', 'email'],
-      summary: 'Aviso automático no 6º dia antes do fim do teste.'
-    },
-    monthly: {
-      id: 'monthly',
-      label: 'Plano Mensal',
-      durationDays: 30,
-      alertDaysBefore: 2,
-      alertOnDay: 28,
-      channels: ['whatsapp', 'email'],
-      summary: 'Aviso automático no 28º dia antes do vencimento.'
-    },
-    annual: {
-      id: 'annual',
-      label: 'Plano Anual',
-      durationDays: 365,
-      alertDaysBefore: 7,
-      alertOnDay: 358,
-      channels: ['whatsapp', 'email'],
-      summary: 'Aviso automático próximo ao fim do ciclo anual.'
-    }
-  };
-
-  const defaultState = {
-    session: null,
-    subscription: null,
-    lgpdConsentLog: [],
-    hideBalance: false,
-    activeSection: 'dashboard-section',
-    monthlyLimit: null,
-    filterStartDate: '',
-    filterEndDate: '',
-    isRecording: false,
-    transactions: [],
-    goals: []
-  };
-
-  let state = { ...defaultState, lgpdConsentLog: [], transactions: [], goals: [] };
-  let isProcessingReceipt = false;
-  let lastReceiptSignature = '';
-  let lastReceiptTimestamp = 0;
-  let voiceStatusTimer = null;
-  let pendingCheckoutPlanKey = null;
-  let activeRecognition = null;
-  let voiceTranscriptBuffer = '';
-
-  function getGeminiApiKey() {
-    if (
-      typeof window.GEMINI_API_KEY === 'string' &&
-      window.GEMINI_API_KEY.trim() &&
-      window.GEMINI_API_KEY.trim() !== 'SUA_API_KEY'
-    ) {
-      return window.GEMINI_API_KEY.trim();
-    }
-    try {
-      const s = localStorage.getItem(GEMINI_KEY_STORAGE);
-      if (s && s.trim()) return s.trim();
-    } catch (_) {}
-    return '';
-  }
-
-  function setGeminiApiKey(key) {
-    const clean = String(key || '').trim();
-    window.GEMINI_API_KEY = clean;
-    try {
-      clean
-        ? localStorage.setItem(GEMINI_KEY_STORAGE, clean)
-        : localStorage.removeItem(GEMINI_KEY_STORAGE);
-    } catch (_) {}
-  }
-
-  function todayISO() {
-    const n = new Date();
-    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
-  }
-
-  function formatDateBR(d) {
-    if (!d) return '-';
-    const p = String(d).slice(0, 10).split('-');
-    return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : d;
-  }
-
-  function addDaysISO(dateStr, days) {
-    const [y, m, d] = String(dateStr || todayISO())
-      .slice(0, 10)
-      .split('-')
-      .map((n) => parseInt(n, 10));
-    if (!y || !m || !d) return todayISO();
-    const dt = new Date(Date.UTC(y, m - 1, d + Number(days || 0)));
-    return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
-  }
-
-  function addMonthsISO(dateStr, months) {
-    const [y, m, d] = String(dateStr || todayISO())
-      .slice(0, 10)
-      .split('-')
-      .map((n) => parseInt(n, 10));
-    if (!y || !m || !d) return todayISO();
-    const idx = m - 1 + months;
-    const ty = y + Math.floor(idx / 12);
-    const nm = ((idx % 12) + 12) % 12;
-    const day = Math.min(d, new Date(ty, nm + 1, 0).getDate());
-    return `${ty}-${String(nm + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-  }
-
-  function normalizeGoal(goal) {
-    const targetAmount = Math.max(0, Number(goal?.targetAmount ?? goal?.target ?? 0) || 0);
-    const savedAmount = Math.max(0, Number(goal?.savedAmount ?? goal?.currentAmount ?? goal?.current ?? 0) || 0);
-    const linkMode =
-      goal?.linkMode === 'balance' || goal?.linkMode === 'income' ? goal.linkMode : 'manual';
-    return {
-      id: String(goal?.id || `goal_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
-      name: String(goal?.name || goal?.title || 'Meta personalizada').trim() || 'Meta personalizada',
-      targetAmount: Number(targetAmount.toFixed(2)),
-      savedAmount: Number(savedAmount.toFixed(2)),
-      linkMode,
-      createdAt: goal?.createdAt || todayISO()
-    };
-  }
-
-  function loadState() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) {
-        state = { ...defaultState, lgpdConsentLog: [], transactions: [], goals: [], isRecording: false };
-        return;
-      }
-      const parsed = JSON.parse(raw);
-      state = {
-        ...defaultState,
-        ...parsed,
-        isRecording: false,
-        subscription: parsed && typeof parsed.subscription === 'object' ? parsed.subscription : null,
-        lgpdConsentLog: Array.isArray(parsed.lgpdConsentLog) ? parsed.lgpdConsentLog : [],
-        transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
-        goals: Array.isArray(parsed.goals) ? parsed.goals.map(normalizeGoal) : []
-      };
-    } catch (err) {
-      console.error('Erro ao carregar estado:', err);
-      state = { ...defaultState, lgpdConsentLog: [], transactions: [], goals: [], isRecording: false };
-    }
-  }
-
-  function saveState() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch (err) {
-      console.error('Erro ao salvar estado:', err);
-    }
-  }
-
-  function formatBRL(v) {
-    return (Number(v) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-  }
-
-  function parseCurrencyInput(raw) {
-    if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
-    if (!raw) return 0;
-    let c = String(raw).trim().replace(/[^\d,.-]/g, '');
-    if (!c) return 0;
-    const hasComma = c.includes(',');
-    const hasDot = c.includes('.');
-    if (hasComma && hasDot) {
-      c =
-        c.lastIndexOf(',') > c.lastIndexOf('.')
-          ? c.replace(/\./g, '').replace(',', '.')
-          : c.replace(/,/g, '');
-    } else if (hasComma) {
-      c = c.replace(/\./g, '').replace(',', '.');
-    } else if (hasDot) {
-      const p = c.split('.');
-      if (p.length > 2) {
-        const d = p.pop();
-        c = p.join('') + '.' + d;
-      } else if (p[1] && p[1].length === 3 && p[0].length <= 3) {
-        c = p.join('');
-      }
-    }
-    const n = parseFloat(c);
-    return Number.isFinite(n) ? n : 0;
-  }
-
-  function isLikelyYearOrDateFragment(v) {
-    const n = Number(v);
-    const r = Math.round(n);
-    return Number.isFinite(n) && Math.abs(n - r) < 0.0001 && r >= 1900 && r <= 2099;
-  }
-
-  function sanitizeReceiptAmount(v) {
-    const n = Number(v);
-    if (!Number.isFinite(n) || n <= 0 || isLikelyYearOrDateFragment(n) || n >= 1000000) {
-      return null;
-    }
-    return Number(n.toFixed(2));
-  }
-
-  function escapeHtml(s) {
-    return String(s || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
-  function normalizePhoneBR(p) {
-    const d = String(p || '').replace(/\D/g, '');
-    if (!d) return '';
-    if (d.startsWith('55') && (d.length === 12 || d.length === 13)) return d;
-    return d.length === 10 || d.length === 11 ? `55${d}` : d;
-  }
-
-  function isValidPhoneBR(p) {
-    return /^55\d{10,11}$/.test(normalizePhoneBR(p));
-  }
-
-  function isValidEmail(e) {
-    return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(e || '').trim());
-  }
-
-  function maskEmailForUI(e) {
-    const p = String(e || '').trim().split('@');
-    return p.length === 2
-      ? `${p[0].slice(0, 2)}${'•'.repeat(Math.max(2, p[0].length - 2))}@${p[1]}`
-      : '••••';
-  }
-
-  function maskPhoneForUI(p) {
-    const c = String(p || '').replace(/\D/g, '');
-    return c.length >= 4 ? `+${c.slice(0, 2)} (••) •••••-${c.slice(-4)}` : '••••';
-  }
-
-  function getVoiceButton() {
-    return (
-      document.getElementById('voice-btn') ||
-      document.getElementById('mic-btn') ||
-      document.getElementById('btn-voice') ||
-      document.getElementById('toggle-voice-btn') ||
-      document.querySelector('[data-action="voice"], [data-action="toggle-voice"], [data-role="voice-btn"]')
-    );
-  }
-
-  function resetVoicePrompt() {
-    if (voiceStatusTimer) {
-      clearTimeout(voiceStatusTimer);
-      voiceStatusTimer = null;
-    }
-    const el =
-      document.getElementById('voice-status') ||
-      document.getElementById('voice-prompt') ||
-      document.querySelector('[data-role="voice-prompt"]');
-    if (el && !state.isRecording) el.textContent = VOICE_CTA_TEXT;
-    const box = document.getElementById('voice-result');
-    if (box && !state.isRecording) box.style.display = 'none';
-  }
-
-  function notifyUser(msg, ms = 3500) {
-    const el =
-      document.getElementById('voice-status') ||
-      document.getElementById('voice-prompt') ||
-      document.getElementById('status-message') ||
-      document.querySelector('[data-role="voice-status"]');
-    if (voiceStatusTimer) {
-      clearTimeout(voiceStatusTimer);
-      voiceStatusTimer = null;
-    }
-    if (el) {
-      el.textContent = msg;
-      if (ms > 0 && !state.isRecording) {
-        voiceStatusTimer = setTimeout(resetVoicePrompt, ms);
-      }
-    }
-    console.log('[Meu Financeiro]', msg);
-  }
-
-  function getHideBalanceButton() {
-    return (
-      document.getElementById('toggle-balance-btn') ||
-      document.getElementById('toggle-hide-balance-btn') ||
-      document.getElementById('hide-balance-btn') ||
-      document.querySelector('[data-action="toggle-hide-balance"]')
-    );
-  }
-
-  function toggleHideBalanceVisual(btnEl) {
-    const btn = btnEl || getHideBalanceButton();
-    if (!btn) return;
-    btn.classList.toggle('is-hidden-balance', Boolean(state.hideBalance));
-    btn.setAttribute('aria-pressed', state.hideBalance ? 'true' : 'false');
-  }
-
-  function showSection(sectionId) {
-    const targetId = sectionId || 'dashboard-section';
-    state.activeSection = targetId;
-    saveState();
-    document.querySelectorAll('.app-section').forEach((sec) => {
-      const ok = sec.id === targetId;
-      sec.classList.toggle('active', ok);
-      sec.style.display = ok ? 'flex' : 'none';
-    });
-    document.querySelectorAll('.nav-item[data-section]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.section === targetId);
-    });
-    if (targetId === 'installments-section') renderInstallments();
-    else if (targetId === 'goals-section') renderGoals();
-    else if (targetId === 'history-section' || targetId === 'transactions-section') renderTransactions();
-    else if (targetId === 'subscriptions-section' || targetId === 'plans-section') renderSubscriptionsSection();
-    else renderDashboard();
-  }
-
-  function renderAuthVisibility() {
-    const authBox = document.getElementById('auth-screen') || document.getElementById('auth-container');
-    const appBox = document.getElementById('app-screen') || document.getElementById('app-container');
-    if (authBox) authBox.style.display = 'none';
-    if (appBox) appBox.style.display = 'flex';
-  }
-
-  function computeSummary() {
-    let income = 0;
-    let expense = 0;
-    let investment = 0;
-    for (const tx of state.transactions) {
-      const a = Number(tx.amount) || 0;
-      if (tx.type === 'income') income += a;
-      else if (tx.type === 'investment') investment += a;
-      else expense += a;
-    }
-    const balance = income - expense - investment;
-    const referenceIncome = Number(state.monthlyLimit) > 0 ? Number(state.monthlyLimit) : income;
-    return { income, expense, investment, balance, referenceIncome };
-  }
-
-  function ensureEditableMonthlyLimitControl() {
-    const alertMsg = document.getElementById('monthly-alert-message');
-    if (!alertMsg) return;
-    let wrapper = document.getElementById('editable-monthly-limit-wrap');
-    if (!wrapper) {
-      wrapper = document.createElement('div');
-      wrapper.id = 'editable-monthly-limit-wrap';
-      wrapper.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;';
-      wrapper.innerHTML =
-        '<input id="monthly-limit-input" type="text" inputmode="decimal" placeholder="Definir receita mensal (ex: 5000)" style="flex:1;min-width:170px;max-width:240px;padding:6px 10px;border-radius:8px;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.55);color:#f8fafc;font-size:0.85rem;" />' +
-        '<button id="save-monthly-limit-btn" type="button" style="padding:6px 12px;border-radius:8px;border:none;background:#2563eb;color:#fff;font-size:0.82rem;font-weight:600;cursor:pointer;">Salvar receita</button>';
-      alertMsg.insertAdjacentElement('afterend', wrapper);
-      const inputEl = document.getElementById('monthly-limit-input');
-      const saveBtn = document.getElementById('save-monthly-limit-btn');
-      const save = () => {
-        const p = parseCurrencyInput(inputEl ? inputEl.value : '');
-        state.monthlyLimit = Number.isFinite(p) && p > 0 ? Number(p.toFixed(2)) : null;
-        if (inputEl) {
-          inputEl.value = state.monthlyLimit ? state.monthlyLimit.toFixed(2).replace('.', ',') : '';
-        }
-        saveState();
-        renderAll();
-        notifyUser(
-          state.monthlyLimit ? 'Receita de referência salva!' : 'Receita de referência removida.',
-          2500
-        );
-      };
-      if (saveBtn) saveBtn.addEventListener('click', save);
-      if (inputEl) {
-        inputEl.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            save();
-          }
-        });
-      }
-    }
-    const inputEl = document.getElementById('monthly-limit-input');
-    if (inputEl && document.activeElement !== inputEl) {
-      inputEl.value =
-        state.monthlyLimit > 0 ? Number(state.monthlyLimit).toFixed(2).replace('.', ',') : '';
-    }
-  }
-
-  function renderBalanceEvolutionChart() {
+function renderBalanceEvolutionChart() {
     const container = document.getElementById('balance-evolution-chart');
     if (!container) return;
 
@@ -401,7 +6,7 @@
       String(a.date || '').localeCompare(String(b.date || ''))
     );
 
-    const points = [{ label: 'Início', value: 0 }];
+    const points = [];
     let running = 0;
     for (const tx of sorted) {
       const amt = Number(tx.amount) || 0;
@@ -410,20 +15,34 @@
       } else {
         running -= amt;
       }
-      const d = String(tx.date || '').slice(5, 10);
-      const label = d ? `${d.slice(3, 5)}/${d.slice(0, 2)}` : '';
-      points.push({ label, value: Number(running.toFixed(2)) });
+      const rawDate = String(tx.date || '').slice(0, 10);
+      const label = rawDate.length >= 10 ? `${rawDate.slice(8, 10)}/${rawDate.slice(5, 7)}` : 'Hoje';
+      points.push({
+        label,
+        dateFull: formatDateBR(rawDate),
+        txDesc: String(tx.description || 'Lançamento'),
+        txType: tx.type,
+        txAmount: amt,
+        value: Number(running.toFixed(2))
+      });
     }
 
-    if (points.length === 1) {
-      points.push({ label: 'Hoje', value: 0 });
+    if (!points.length) {
+      points.push({
+        label: 'Hoje',
+        dateFull: formatDateBR(todayISO()),
+        txDesc: 'Sem lançamentos',
+        txType: 'neutral',
+        txAmount: 0,
+        value: 0
+      });
     }
 
     const width = 680;
-    const height = 195;
-    const padX = 36;
-    const padTop = 22;
-    const padBottom = 30;
+    const height = 215;
+    const padX = 44;
+    const padTop = 30;
+    const padBottom = 34;
     const innerW = width - padX * 2;
     const innerH = height - padTop - padBottom;
 
@@ -436,49 +55,61 @@
     const range = maxVal - minVal;
 
     const coords = points.map((p, idx) => {
-      const x = padX + (idx / Math.max(1, points.length - 1)) * innerW;
+      const x = points.length === 1
+        ? padX + innerW / 2
+        : padX + (idx / (points.length - 1)) * innerW;
       const y = padTop + (1 - (p.value - minVal) / range) * innerH;
       return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), ...p };
     });
+
+    const zeroY = Number((padTop + (1 - (0 - minVal) / range) * innerH).toFixed(1));
+    const baselineY = padTop + innerH;
 
     const linePath = coords
       .map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x} ${c.y}`)
       .join(' ');
 
-    const baselineY = padTop + innerH;
     const areaPath =
       `${linePath} L ${coords[coords.length - 1].x} ${baselineY} ` +
       `L ${coords[0].x} ${baselineY} Z`;
 
     const lastPt = coords[coords.length - 1];
-    const maxLabel = state.hideBalance ? 'R$ ••••' : formatBRL(maxVal);
-    const minLabel = state.hideBalance ? 'R$ ••••' : formatBRL(minVal);
-    const lastLabel = state.hideBalance ? 'R$ ••••' : formatBRL(lastPt.value);
+    const fmtVal = (v) => (state.hideBalance ? 'R$ ••••' : formatBRL(v));
 
     const step = Math.max(1, Math.ceil(coords.length / 6));
     const xLabelsSvg = coords
       .filter((_, idx) => idx === 0 || idx === coords.length - 1 || idx % step === 0)
       .map(
         (c) =>
-          `<text x="${c.x}" y="${height - 8}" text-anchor="middle" fill="#94a3b8" font-size="11">${escapeHtml(c.label)}</text>`
+          `<text x="${c.x}" y="${height - 10}" text-anchor="middle" fill="#94a3b8" font-size="11">${escapeHtml(c.label)}</text>`
       )
       .join('');
 
     const dotsSvg = coords
-      .map(
-        (c) =>
-          `<circle cx="${c.x}" cy="${c.y}" r="${c === lastPt ? 5 : 3.2}" fill="#93c5fd" stroke="#0f172a" stroke-width="1.6" />`
-      )
+      .map((c, idx) => {
+        const isLast = c === lastPt;
+        const sign = c.txType === 'income' ? '+' : '-';
+        const tip = `${c.dateFull} • ${c.txDesc} (${sign}${fmtVal(c.txAmount)}) • Saldo: ${fmtVal(c.value)}`;
+        return `
+          <g class="chart-point-group" data-point-idx="${idx}" style="cursor: pointer;">
+            <title>${escapeHtml(tip)}</title>
+            <circle cx="${c.x}" cy="${c.y}" r="${isLast ? 6 : 4}" fill="${c.value < 0 ? '#fca5a5' : '#93c5fd'}" stroke="#0f172a" stroke-width="1.8" />
+          </g>
+        `;
+      })
       .join('');
 
     container.innerHTML = `
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; font-size: 0.78rem; color: #cbd5e1;">
+        <span id="balance-chart-readout">Passe ou toque em um ponto para ver data e valor.</span>
+        <span style="color: #93c5fd; font-weight: 700;">Atual: ${escapeHtml(fmtVal(lastPt.value))}</span>
+      </div>
       <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" preserveAspectRatio="none" style="display: block; overflow: visible;">
         <defs>
           <linearGradient id="blueAreaGrad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.72" />
-            <stop offset="45%" stop-color="#2563eb" stop-opacity="0.38" />
-            <stop offset="80%" stop-color="#1d4ed8" stop-opacity="0.16" />
-            <stop offset="100%" stop-color="#0f172a" stop-opacity="0.02" />
+            <stop offset="50%" stop-color="#2563eb" stop-opacity="0.35" />
+            <stop offset="100%" stop-color="#0f172a" stop-opacity="0.04" />
           </linearGradient>
           <linearGradient id="blueLineGrad" x1="0" y1="0" x2="1" y2="0">
             <stop offset="0%" stop-color="#38bdf8" />
@@ -488,20 +119,40 @@
         </defs>
 
         <line x1="${padX}" y1="${padTop}" x2="${width - padX}" y2="${padTop}" stroke="rgba(148,163,184,0.16)" stroke-dasharray="4 4" />
-        <line x1="${padX}" y1="${baselineY}" x2="${width - padX}" y2="${baselineY}" stroke="rgba(148,163,184,0.22)" />
+        <line x1="${padX}" y1="${zeroY}" x2="${width - padX}" y2="${zeroY}" stroke="rgba(226,232,240,0.32)" stroke-dasharray="3 3" />
+        <line x1="${padX}" y1="${baselineY}" x2="${width - padX}" y2="${baselineY}" stroke="rgba(148,163,184,0.25)" />
 
         <path d="${areaPath}" fill="url(#blueAreaGrad)" />
         <path d="${linePath}" fill="none" stroke="url(#blueLineGrad)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
 
         ${dotsSvg}
 
-        <text x="${padX}" y="${padTop - 6}" fill="#94a3b8" font-size="11">${escapeHtml(maxLabel)}</text>
-        <text x="${padX}" y="${baselineY - 6}" fill="#94a3b8" font-size="11">${escapeHtml(minLabel)}</text>
-        <text x="${width - padX}" y="${padTop - 6}" text-anchor="end" fill="#93c5fd" font-size="11" font-weight="700">Atual: ${escapeHtml(lastLabel)}</text>
+        <text x="${padX}" y="${padTop - 10}" fill="#cbd5e1" font-size="11">Máx: ${escapeHtml(fmtVal(maxVal))}</text>
+        <text x="${width - padX}" y="${zeroY - 5}" text-anchor="end" fill="#e2e8f0" font-size="10">Ref: R$ 0,00</text>
+        <text x="${padX}" y="${baselineY + 22}" fill="#fca5a5" font-size="11">Mín: ${escapeHtml(fmtVal(minVal))}</text>
 
         ${xLabelsSvg}
       </svg>
     `;
+
+    const readoutEl = document.getElementById('balance-chart-readout');
+    if (readoutEl) {
+      const bindReadout = (pt) => {
+        const sign = pt.txType === 'income' ? '+' : '-';
+        readoutEl.textContent =
+          pt.txType === 'neutral'
+            ? `Hoje • Saldo ${fmtVal(pt.value)}`
+            : `${pt.dateFull} • ${pt.txDesc} (${sign}${fmtVal(pt.txAmount)}) → Saldo ${fmtVal(pt.value)}`;
+      };
+      bindReadout(lastPt);
+      container.querySelectorAll('.chart-point-group').forEach((g) => {
+        const idx = Number(g.dataset.pointIdx);
+        const pt = coords[idx];
+        if (!pt) return;
+        g.addEventListener('mouseenter', () => bindReadout(pt));
+        g.addEventListener('click', () => bindReadout(pt));
+      });
+    }
   }
 
   function renderDashboard() {
@@ -551,7 +202,9 @@
       }
     }
 
-    ensureEditableMonthlyLimitControl();
+    if (typeof ensureEditableMonthlyLimitControl === 'function') {
+      ensureEditableMonthlyLimitControl();
+    }
     renderBalanceEvolutionChart();
   }
 
@@ -740,15 +393,29 @@
     style.id = 'voice-wave-style';
     style.textContent = `
       @keyframes mfWaveBounce {
-        0%, 100% { transform: scaleY(0.35); opacity: 0.55; }
-        50% { transform: scaleY(1); opacity: 1; }
+        0%, 100% { transform: scaleY(0.28); opacity: 0.5; }
+        50% { transform: scaleY(1.15); opacity: 1; }
+      }
+      .voice-wave span,
+      #voice-wave span,
+      [data-role="voice-wave"] span {
+        display: inline-block;
+        transform-origin: center bottom;
+        transition: transform 0.15s ease;
       }
       .voice-wave.active span,
       .voice-wave.is-recording span,
       .voice-wave.listening span,
-      #voice-wave.active span {
-        animation: mfWaveBounce 0.75s ease-in-out infinite;
+      #voice-wave.active span,
+      [data-role="voice-wave"].active span {
+        animation: mfWaveBounce 0.6s ease-in-out infinite !important;
       }
+      .voice-wave.active span:nth-child(2),
+      #voice-wave.active span:nth-child(2) { animation-delay: 0.12s; }
+      .voice-wave.active span:nth-child(3),
+      #voice-wave.active span:nth-child(3) { animation-delay: 0.24s; }
+      .voice-wave.active span:nth-child(4),
+      #voice-wave.active span:nth-child(4) { animation-delay: 0.36s; }
     `;
     document.head.appendChild(style);
   }
@@ -757,7 +424,7 @@
     state.isRecording = Boolean(isRecording);
     ensureVoiceWaveStyles();
 
-    const btn = getVoiceButton();
+    const btn = typeof getVoiceButton === 'function' ? getVoiceButton() : null;
     const waveContainer =
       document.getElementById('voice-wave') ||
       document.querySelector('.voice-wave, [data-role="voice-wave"]');
@@ -775,6 +442,11 @@
       waveContainer.classList.toggle('active', state.isRecording);
       waveContainer.classList.toggle('is-recording', state.isRecording);
       waveContainer.classList.toggle('listening', state.isRecording);
+      waveContainer.querySelectorAll('span, bar, .bar').forEach((bar, i) => {
+        bar.style.animation = state.isRecording
+          ? `mfWaveBounce 0.6s ease-in-out ${(i % 4) * 0.12}s infinite`
+          : 'none';
+      });
     }
   }
 
@@ -809,7 +481,7 @@
     txt = txt.replace(
       /\b(?:(um|uma|dois|duas|três|tres|quatro|cinco|seis|sete|oito|nove|\d+)\s+)?mil\b/gi,
       (_, mult) => {
-        const m = mult ? units[mult.toLowerCase()] ?? parseInt(mult, 10) : 1;
+        const m = mult ? (units[mult.toLowerCase()] ?? parseInt(mult, 10)) : 1;
         return String((Number.isFinite(m) ? m : 1) * 1000);
       }
     );
@@ -854,10 +526,9 @@
       type = 'investment';
     }
 
-    const totalInstallments =
-      typeof detectInstallmentsFromText === 'function'
-        ? detectInstallmentsFromText(normalized)
-        : 1;
+    const totalInstallments = typeof detectInstallmentsFromText === 'function'
+      ? detectInstallmentsFromText(normalized)
+      : 1;
 
     const withoutInstallments = normalized.replace(
       /\b(?:em|de|parcelado\s+em|até)?\s*\d{1,2}\s*(?:x|vezes|parcelas?)\b/gi,
@@ -895,15 +566,11 @@
       category = 'Investimentos';
     }
 
-    const description =
-      original
-        .replace(
-          /\b(gastei|paguei|comprei|recebi|ganhei|investi|no\s+crédito|no\s+debito|no\s+débito|no\s+pix|em\s+\d+\s*(?:x|vezes|parcelas?))\b/gi,
-          ' '
-        )
-        .replace(/\b(?:r\$\s*)?\d+(?:[.,]\d{1,2})?\b/gi, ' ')
-        .replace(/\s+/g, ' ')
-        .trim() || (type === 'income' ? 'Entrada por Voz' : 'Lançamento por Voz');
+    const description = original
+      .replace(/\b(gastei|paguei|comprei|recebi|ganhei|investi|no\s+crédito|no\s+debito|no\s+débito|no\s+pix|em\s+\d+\s*(?:x|vezes|parcelas?))\b/gi, ' ')
+      .replace(/\b(?:r\$\s*)?\d+(?:[.,]\d{1,2})?\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || (type === 'income' ? 'Entrada por Voz' : 'Lançamento por Voz');
 
     return {
       description: description.slice(0, 60),
@@ -953,7 +620,8 @@
     if (!resultBox) return;
     resultBox.style.display = 'block';
     if (parsed) {
-      resultBox.textContent = `"${transcript}" → ${parsed.description} (${formatBRL(parsed.amount)}${parsed.totalInstallments > 1 ? ` em ${parsed.totalInstallments}x` : ''})`;
+      resultBox.textContent =
+        `"${transcript}" → ${parsed.description} (${formatBRL(parsed.amount)}${parsed.totalInstallments > 1 ? ` em ${parsed.totalInstallments}x` : ''})`;
     } else {
       resultBox.textContent = `"${transcript}"`;
     }
@@ -970,7 +638,7 @@
       activeRecognition = null;
     }
     setVoiceRecordingUI(false);
-    if (reason === 'cancel') {
+    if (reason === 'cancel' && typeof resetVoicePrompt === 'function') {
       resetVoicePrompt();
     }
   }
@@ -1040,7 +708,7 @@
       stopVoiceRecognition('done');
 
       if (!spoken || autoSubmitted) {
-        resetVoicePrompt();
+        if (typeof resetVoicePrompt === 'function') resetVoicePrompt();
         return;
       }
 
@@ -1071,7 +739,7 @@
   function initVoiceInput() {
     setVoiceRecordingUI(false);
 
-    const voiceBtn = getVoiceButton();
+    const voiceBtn = typeof getVoiceButton === 'function' ? getVoiceButton() : null;
     if (voiceBtn && !voiceBtn.dataset.voiceBound) {
       voiceBtn.dataset.voiceBound = '1';
       voiceBtn.addEventListener('click', (e) => {
@@ -1099,7 +767,8 @@
         });
       }
     });
-  }// --- PLANOS, ASSINATURAS, CHECKOUT (CARTÃO / PIX) E LGPD ---
+  }
+})();// --- PLANOS, ASSINATURAS, CHECKOUT (CARTÃO / PIX) E LGPD ---
   function resolvePlanKey(rawKey) {
     const k = String(rawKey || '').trim().toLowerCase();
     if (!k) return null;
@@ -1571,7 +1240,7 @@
     const listEl = document.getElementById('goals-list');
     if (!listEl) return;
 
-    const { expense, balance } = computeSummary();
+    const { balance, referenceIncome } = computeSummary();
     if (!state.goals.length) {
       listEl.innerHTML =
         '<p style="color: var(--text-secondary); font-size: 0.9rem;">Nenhuma meta cadastrada ainda. Crie uma meta personalizada com o valor do seu objetivo.</p>';
@@ -1580,17 +1249,14 @@
 
     listEl.innerHTML = state.goals
       .map((rawGoal) => {
-        const goal = normalizeGoal(rawGoal);
+        const goal = typeof normalizeGoal === 'function' ? normalizeGoal(rawGoal) : rawGoal;
         const target = Math.max(1, Number(goal.targetAmount) || 1);
-        const isSpendingCap = /teto|limite|gasto/i.test(goal.name);
         const current =
           goal.linkMode === 'balance'
             ? Math.max(0, balance)
             : goal.linkMode === 'income'
-              ? Math.max(0, computeSummary().referenceIncome)
-              : isSpendingCap
-                ? expense
-                : Math.max(0, goal.savedAmount);
+              ? Math.max(0, referenceIncome)
+              : Math.max(0, goal.savedAmount || 0);
         const pct = Math.min(100, Math.max(0, Math.round((current / target) * 100)));
         const currentText = state.hideBalance ? 'R$ ••••' : formatBRL(current);
         const targetText = state.hideBalance ? 'R$ ••••' : formatBRL(target);
@@ -1614,8 +1280,8 @@
   }
 
   function renderAll() {
-    renderAuthVisibility();
-    toggleHideBalanceVisual();
+    if (typeof renderAuthVisibility === 'function') renderAuthVisibility();
+    if (typeof toggleHideBalanceVisual === 'function') toggleHideBalanceVisual();
     renderDashboard();
     renderTransactions();
     renderInstallments();
@@ -2161,6 +1827,7 @@
       const typeEl = document.getElementById('type');
       const descEl = document.getElementById('description');
       const instEl = document.getElementById('installments');
+      const amtEl = document.getElementById('amount');
 
       const created = addTransaction({
         description:
@@ -2178,12 +1845,16 @@
         isPaid: true
       });
 
+      if (descEl) descEl.value = '';
+      if (amtEl) amtEl.value = '';
+      if (instEl) instEl.value = '1';
+
       if (!created.length) {
         notifyUser('Lançamento já registrado.', 2500);
         return;
       }
 
-      notifyUser('Lançamento adicionado!', 2500);
+      notifyUser('Lançamento adicionado automaticamente!', 2500);
     } catch (err) {
       console.error('Erro ao processar comprovante:', err);
       notifyUser('Erro ao ler o comprovante.', 3500);
@@ -2203,14 +1874,16 @@
       document.getElementById('btn-scan-receipt') ||
       document.querySelector('[data-action="scan-receipt"]');
 
-    if (scanBtn && fileInput) {
+    if (scanBtn && fileInput && !scanBtn.dataset.receiptBound) {
+      scanBtn.dataset.receiptBound = '1';
       scanBtn.addEventListener('click', () => {
         if (isProcessingReceipt) return;
         fileInput.click();
       });
     }
 
-    if (fileInput) {
+    if (fileInput && !fileInput.dataset.receiptBound) {
+      fileInput.dataset.receiptBound = '1';
       fileInput.addEventListener('change', async (e) => {
         const inputEl = e.target;
         const file = inputEl && inputEl.files && inputEl.files[0];
@@ -2253,11 +1926,11 @@
     document.querySelectorAll('.nav-item[data-section]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
-        showSection(btn.dataset.section);
+        if (typeof showSection === 'function') showSection(btn.dataset.section);
       });
     });
 
-    const hideBtn = getHideBalanceButton();
+    const hideBtn = typeof getHideBalanceButton === 'function' ? getHideBalanceButton() : null;
     if (hideBtn) {
       hideBtn.addEventListener('click', (e) => {
         e.preventDefault();
@@ -2321,19 +1994,23 @@
     }
 
     initPrintExport();
-    window.setGeminiKey = setGeminiApiKey;
+    if (typeof setGeminiApiKey === 'function') window.setGeminiKey = setGeminiApiKey;
   }
 
   document.addEventListener('DOMContentLoaded', () => {
-    loadState();
-    const dateInput = document.getElementById('date');
-    if (dateInput && !dateInput.value) dateInput.value = todayISO();
-    initNavigationAndActions();
-    initVoiceInput();
-    initSubscriptionPlans();
-    initReceiptScanner();
-    resetVoicePrompt();
-    showSection(state.activeSection || 'dashboard-section');
-    renderAll();
+    try {
+      if (typeof loadState === 'function') loadState();
+      const dateInput = document.getElementById('date');
+      if (dateInput && !dateInput.value && typeof todayISO === 'function') dateInput.value = todayISO();
+      initNavigationAndActions();
+      initVoiceInput();
+      initSubscriptionPlans();
+      initReceiptScanner();
+      if (typeof resetVoicePrompt === 'function') resetVoicePrompt();
+      if (typeof showSection === 'function') showSection(state.activeSection || 'dashboard-section');
+      renderAll();
+    } catch (err) {
+      console.error('Falha na inicialização do script.js:', err);
+    }
   });
 })();

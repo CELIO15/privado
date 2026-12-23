@@ -1,4 +1,4 @@
-Function renderBalanceEvolutionChart() {
+function renderBalanceEvolutionChart() {
 
 const container = document.getElementById('balance-evolution-chart');
 

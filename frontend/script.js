@@ -1,17 +1,12 @@
-function renderBalanceEvolutionChart() {
+Function renderBalanceEvolutionChart() {
     const container = document.getElementById('balance-evolution-chart');
     if (!container) return;
-
-    const safeDateBR = (iso) =>
-      typeof formatDateBR === 'function' ? formatDateBR(iso) : String(iso || '');
-    const safeToday = () =>
-      typeof todayISO === 'function' ? todayISO() : new Date().toISOString().slice(0, 10);
 
     const sorted = [...state.transactions].sort((a, b) =>
       String(a.date || '').localeCompare(String(b.date || ''))
     );
 
-    const points = [];
+    const points = [{ label: 'Início', value: 0 }];
     let running = 0;
     for (const tx of sorted) {
       const amt = Number(tx.amount) || 0;
@@ -20,35 +15,20 @@ function renderBalanceEvolutionChart() {
       } else {
         running -= amt;
       }
-      const rawDate = String(tx.date || '').slice(0, 10);
-      const label = rawDate.length >= 10 ? `${rawDate.slice(8, 10)}/${rawDate.slice(5, 7)}` : 'Hoje';
-      points.push({
-        label,
-        dateFull: safeDateBR(rawDate),
-        txDesc: String(tx.description || 'Lançamento'),
-        txType: tx.type,
-        txAmount: amt,
-        value: Number(running.toFixed(2))
-      });
+      const d = String(tx.date || '').slice(5, 10);
+      const label = d ? `${d.slice(3, 5)}/${d.slice(0, 2)}` : '';
+      points.push({ label, value: Number(running.toFixed(2)) });
     }
 
-    if (!points.length) {
-      const today = safeToday();
-      points.push({
-        label: 'Hoje',
-        dateFull: safeDateBR(today),
-        txDesc: 'Sem lançamentos',
-        txType: 'neutral',
-        txAmount: 0,
-        value: 0
-      });
+    if (points.length === 1) {
+      points.push({ label: 'Hoje', value: 0 });
     }
 
     const width = 680;
-    const height = 215;
-    const padX = 44;
-    const padTop = 30;
-    const padBottom = 34;
+    const height = 195;
+    const padX = 36;
+    const padTop = 22;
+    const padBottom = 30;
     const innerW = width - padX * 2;
     const innerH = height - padTop - padBottom;
 
@@ -61,61 +41,49 @@ function renderBalanceEvolutionChart() {
     const range = maxVal - minVal;
 
     const coords = points.map((p, idx) => {
-      const x = points.length === 1
-        ? padX + innerW / 2
-        : padX + (idx / (points.length - 1)) * innerW;
+      const x = padX + (idx / Math.max(1, points.length - 1)) * innerW;
       const y = padTop + (1 - (p.value - minVal) / range) * innerH;
       return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), ...p };
     });
-
-    const zeroY = Number((padTop + (1 - (0 - minVal) / range) * innerH).toFixed(1));
-    const baselineY = padTop + innerH;
 
     const linePath = coords
       .map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x} ${c.y}`)
       .join(' ');
 
+    const baselineY = padTop + innerH;
     const areaPath =
       `${linePath} L ${coords[coords.length - 1].x} ${baselineY} ` +
       `L ${coords[0].x} ${baselineY} Z`;
 
     const lastPt = coords[coords.length - 1];
-    const fmtVal = (v) => (state.hideBalance ? 'R$ ••••' : formatBRL(v));
+    const maxLabel = state.hideBalance ? 'R$ ••••' : formatBRL(maxVal);
+    const minLabel = state.hideBalance ? 'R$ ••••' : formatBRL(minVal);
+    const lastLabel = state.hideBalance ? 'R$ ••••' : formatBRL(lastPt.value);
 
     const step = Math.max(1, Math.ceil(coords.length / 6));
     const xLabelsSvg = coords
       .filter((_, idx) => idx === 0 || idx === coords.length - 1 || idx % step === 0)
       .map(
         (c) =>
-          `<text x="${c.x}" y="${height - 10}" text-anchor="middle" fill="#94a3b8" font-size="11">${escapeHtml(c.label)}</text>`
+          `<text x="${c.x}" y="${height - 8}" text-anchor="middle" fill="#94a3b8" font-size="11">${escapeHtml(c.label)}</text>`
       )
       .join('');
 
     const dotsSvg = coords
-      .map((c, idx) => {
-        const isLast = c === lastPt;
-        const sign = c.txType === 'income' ? '+' : '-';
-        const tip = `${c.dateFull} • ${c.txDesc} (${sign}${fmtVal(c.txAmount)}) • Saldo: ${fmtVal(c.value)}`;
-        return `
-          <g class="chart-point-group" data-point-idx="${idx}" style="cursor: pointer;">
-            <title>${escapeHtml(tip)}</title>
-            <circle cx="${c.x}" cy="${c.y}" r="${isLast ? 6 : 4}" fill="${c.value < 0 ? '#fca5a5' : '#93c5fd'}" stroke="#0f172a" stroke-width="1.8" />
-          </g>
-        `;
-      })
+      .map(
+        (c) =>
+          `<circle cx="${c.x}" cy="${c.y}" r="${c === lastPt ? 5 : 3.2}" fill="#93c5fd" stroke="#0f172a" stroke-width="1.6" />`
+      )
       .join('');
 
     container.innerHTML = `
-      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; font-size: 0.78rem; color: #cbd5e1;">
-        <span id="balance-chart-readout">Passe ou toque em um ponto para ver data e valor.</span>
-        <span style="color: #93c5fd; font-weight: 700;">Atual: ${escapeHtml(fmtVal(lastPt.value))}</span>
-      </div>
       <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" preserveAspectRatio="none" style="display: block; overflow: visible;">
         <defs>
           <linearGradient id="blueAreaGrad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.72" />
-            <stop offset="50%" stop-color="#2563eb" stop-opacity="0.35" />
-            <stop offset="100%" stop-color="#0f172a" stop-opacity="0.04" />
+            <stop offset="45%" stop-color="#2563eb" stop-opacity="0.38" />
+            <stop offset="80%" stop-color="#1d4ed8" stop-opacity="0.16" />
+            <stop offset="100%" stop-color="#0f172a" stop-opacity="0.02" />
           </linearGradient>
           <linearGradient id="blueLineGrad" x1="0" y1="0" x2="1" y2="0">
             <stop offset="0%" stop-color="#38bdf8" />
@@ -125,46 +93,20 @@ function renderBalanceEvolutionChart() {
         </defs>
 
         <line x1="${padX}" y1="${padTop}" x2="${width - padX}" y2="${padTop}" stroke="rgba(148,163,184,0.16)" stroke-dasharray="4 4" />
-        <line x1="${padX}" y1="${zeroY}" x2="${width - padX}" y2="${zeroY}" stroke="rgba(226,232,240,0.32)" stroke-dasharray="3 3" />
-        <line x1="${padX}" y1="${baselineY}" x2="${width - padX}" y2="${baselineY}" stroke="rgba(148,163,184,0.25)" />
+        <line x1="${padX}" y1="${baselineY}" x2="${width - padX}" y2="${baselineY}" stroke="rgba(148,163,184,0.22)" />
 
         <path d="${areaPath}" fill="url(#blueAreaGrad)" />
         <path d="${linePath}" fill="none" stroke="url(#blueLineGrad)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
 
         ${dotsSvg}
 
-        <text x="${padX}" y="${padTop - 10}" fill="#cbd5e1" font-size="11">Máx: ${escapeHtml(fmtVal(maxVal))}</text>
-        <text x="${width - padX}" y="${zeroY - 5}" text-anchor="end" fill="#e2e8f0" font-size="10">Ref: R$ 0,00</text>
-        <text x="${padX}" y="${baselineY + 22}" fill="#fca5a5" font-size="11">Mín: ${escapeHtml(fmtVal(minVal))}</text>
+        <text x="${padX}" y="${padTop - 6}" fill="#94a3b8" font-size="11">${escapeHtml(maxLabel)}</text>
+        <text x="${padX}" y="${baselineY - 6}" fill="#94a3b8" font-size="11">${escapeHtml(minLabel)}</text>
+        <text x="${width - padX}" y="${padTop - 6}" text-anchor="end" fill="#93c5fd" font-size="11" font-weight="700">Atual: ${escapeHtml(lastLabel)}</text>
 
         ${xLabelsSvg}
       </svg>
     `;
-
-    const readoutEl = document.getElementById('balance-chart-readout');
-    if (readoutEl) {
-      const bindReadout = (pt) => {
-        const sign = pt.txType === 'income' ? '+' : '-';
-        readoutEl.textContent =
-          pt.txType === 'neutral'
-            ? `Hoje • Saldo ${fmtVal(pt.value)}`
-            : `${pt.dateFull} • ${pt.txDesc} (${sign}${fmtVal(pt.txAmount)}) → Saldo ${fmtVal(pt.value)}`;
-      };
-      bindReadout(lastPt);
-
-      if (!container.dataset.chartBound) {
-        container.dataset.chartBound = '1';
-        const handlePoint = (ev) => {
-          const grp = ev.target && ev.target.closest ? ev.target.closest('.chart-point-group') : null;
-          if (!grp) return;
-          const idx = Number(grp.dataset.pointIdx);
-          const pt = coords[idx];
-          if (pt) bindReadout(pt);
-        };
-        container.addEventListener('mouseover', handlePoint);
-        container.addEventListener('click', handlePoint);
-      }
-    }
   }
 
   function renderDashboard() {
@@ -405,29 +347,15 @@ function renderBalanceEvolutionChart() {
     style.id = 'voice-wave-style';
     style.textContent = `
       @keyframes mfWaveBounce {
-        0%, 100% { transform: scaleY(0.28); opacity: 0.5; }
-        50% { transform: scaleY(1.15); opacity: 1; }
-      }
-      .voice-wave span,
-      #voice-wave span,
-      [data-role="voice-wave"] span {
-        display: inline-block;
-        transform-origin: center bottom;
-        transition: transform 0.15s ease;
+        0%, 100% { transform: scaleY(0.35); opacity: 0.55; }
+        50% { transform: scaleY(1); opacity: 1; }
       }
       .voice-wave.active span,
       .voice-wave.is-recording span,
       .voice-wave.listening span,
-      #voice-wave.active span,
-      [data-role="voice-wave"].active span {
-        animation: mfWaveBounce 0.6s ease-in-out infinite !important;
+      #voice-wave.active span {
+        animation: mfWaveBounce 0.75s ease-in-out infinite;
       }
-      .voice-wave.active span:nth-child(2),
-      #voice-wave.active span:nth-child(2) { animation-delay: 0.12s; }
-      .voice-wave.active span:nth-child(3),
-      #voice-wave.active span:nth-child(3) { animation-delay: 0.24s; }
-      .voice-wave.active span:nth-child(4),
-      #voice-wave.active span:nth-child(4) { animation-delay: 0.36s; }
     `;
     document.head.appendChild(style);
   }
@@ -454,11 +382,6 @@ function renderBalanceEvolutionChart() {
       waveContainer.classList.toggle('active', state.isRecording);
       waveContainer.classList.toggle('is-recording', state.isRecording);
       waveContainer.classList.toggle('listening', state.isRecording);
-      waveContainer.querySelectorAll('span, bar, .bar').forEach((bar, i) => {
-        bar.style.animation = state.isRecording
-          ? `mfWaveBounce 0.6s ease-in-out ${(i % 4) * 0.12}s infinite`
-          : 'none';
-      });
     }
   }
 
@@ -1839,7 +1762,6 @@ function renderBalanceEvolutionChart() {
       const typeEl = document.getElementById('type');
       const descEl = document.getElementById('description');
       const instEl = document.getElementById('installments');
-      const amtEl = document.getElementById('amount');
 
       const created = addTransaction({
         description:
@@ -1857,16 +1779,12 @@ function renderBalanceEvolutionChart() {
         isPaid: true
       });
 
-      if (descEl) descEl.value = '';
-      if (amtEl) amtEl.value = '';
-      if (instEl) instEl.value = '1';
-
       if (!created.length) {
         notifyUser('Lançamento já registrado.', 2500);
         return;
       }
 
-      notifyUser('Lançamento adicionado automaticamente!', 2500);
+      notifyUser('Lançamento adicionado!', 2500);
     } catch (err) {
       console.error('Erro ao processar comprovante:', err);
       notifyUser('Erro ao ler o comprovante.', 3500);
@@ -1886,16 +1804,14 @@ function renderBalanceEvolutionChart() {
       document.getElementById('btn-scan-receipt') ||
       document.querySelector('[data-action="scan-receipt"]');
 
-    if (scanBtn && fileInput && !scanBtn.dataset.receiptBound) {
-      scanBtn.dataset.receiptBound = '1';
+    if (scanBtn && fileInput) {
       scanBtn.addEventListener('click', () => {
         if (isProcessingReceipt) return;
         fileInput.click();
       });
     }
 
-    if (fileInput && !fileInput.dataset.receiptBound) {
-      fileInput.dataset.receiptBound = '1';
+    if (fileInput) {
       fileInput.addEventListener('change', async (e) => {
         const inputEl = e.target;
         const file = inputEl && inputEl.files && inputEl.files[0];
@@ -1936,8 +1852,6 @@ function renderBalanceEvolutionChart() {
 
   function initNavigationAndActions() {
     document.querySelectorAll('.nav-item[data-section]').forEach((btn) => {
-      if (btn.dataset.navBound) return;
-      btn.dataset.navBound = '1';
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         if (typeof showSection === 'function') showSection(btn.dataset.section);
@@ -1945,8 +1859,7 @@ function renderBalanceEvolutionChart() {
     });
 
     const hideBtn = typeof getHideBalanceButton === 'function' ? getHideBalanceButton() : null;
-    if (hideBtn && !hideBtn.dataset.hideBound) {
-      hideBtn.dataset.hideBound = '1';
+    if (hideBtn) {
       hideBtn.addEventListener('click', (e) => {
         e.preventDefault();
         state.hideBalance = !state.hideBalance;
@@ -1958,8 +1871,7 @@ function renderBalanceEvolutionChart() {
     const txForm =
       document.getElementById('transaction-form') ||
       document.getElementById('add-transaction-form');
-    if (txForm && !txForm.dataset.txBound) {
-      txForm.dataset.txBound = '1';
+    if (txForm) {
       txForm.addEventListener('submit', (e) => {
         e.preventDefault();
         const descEl = document.getElementById('description');
@@ -1994,16 +1906,14 @@ function renderBalanceEvolutionChart() {
 
     const startFilter = document.getElementById('filter-start-date');
     const endFilter = document.getElementById('filter-end-date');
-    if (startFilter && !startFilter.dataset.filterBound) {
-      startFilter.dataset.filterBound = '1';
+    if (startFilter) {
       startFilter.addEventListener('change', () => {
         state.filterStartDate = startFilter.value || '';
         saveState();
         renderTransactions();
       });
     }
-    if (endFilter && !endFilter.dataset.filterBound) {
-      endFilter.dataset.filterBound = '1';
+    if (endFilter) {
       endFilter.addEventListener('change', () => {
         state.filterEndDate = endFilter.value || '';
         saveState();
@@ -2031,3 +1941,4 @@ function renderBalanceEvolutionChart() {
       console.error('Falha na inicialização do script.js:', err);
     }
   });
+})();

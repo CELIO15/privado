@@ -47,13 +47,13 @@ function renderBalanceEvolutionChart() {
     });
 
     const linePath = coords
-      .map((c, i) => `${i === 0 ? 'M' : 'L'}${c.x} ${c.y}`)
+      .map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x} ${c.y}`)
       .join(' ');
 
     const baselineY = padTop + innerH;
     const areaPath =
-      `${linePath} L ${coords[coords.length - 1].x}${baselineY} ` +
-      `L ${coords[0].x}${baselineY} Z`;
+      `${linePath} L ${coords[coords.length - 1].x} ${baselineY} ` +
+      `L ${coords[0].x} ${baselineY} Z`;
 
     const lastPt = coords[coords.length - 1];
     const maxLabel = state.hideBalance ? 'R$ ••••' : formatBRL(maxVal);
@@ -139,7 +139,7 @@ function renderBalanceEvolutionChart() {
       if (state.hideBalance) {
         limitLabel.textContent = '••% da receita';
       } else if (referenceBase > 0) {
-        limitLabel.textContent = `${pct}% de${formatBRL(referenceBase)}`;
+        limitLabel.textContent = `${pct}% de ${formatBRL(referenceBase)}`;
       } else {
         limitLabel.textContent = 'Defina sua receita mensal';
       }
@@ -152,7 +152,7 @@ function renderBalanceEvolutionChart() {
       } else if (expense > referenceBase) {
         alertMsg.textContent = `Atenção: consumo acima da sua receita (${formatBRL(referenceBase)}).`;
       } else {
-        alertMsg.textContent = `Receita de referência: ${formatBRL(referenceBase)} (entradas:${formatBRL(referenceIncome)}).`;
+        alertMsg.textContent = `Receita de referência: ${formatBRL(referenceBase)} (entradas: ${formatBRL(referenceIncome)}).`;
       }
     }
 
@@ -203,7 +203,7 @@ function renderBalanceEvolutionChart() {
           tx.totalInstallments && tx.totalInstallments > 1
             ? ` <span style="font-size: 0.78rem; color: var(--text-secondary);">(${tx.installmentNumber || 1}/${tx.totalInstallments}x)</span>`
             : '';
-        const amountText = state.hideBalance ? `${sign} R$ ••••` : `${sign}${formatBRL(tx.amount)}`;
+        const amountText = state.hideBalance ? `${sign} R$ ••••` : `${sign} ${formatBRL(tx.amount)}`;
 
         return `
           <tr data-id="${escapeHtml(tx.id)}">
@@ -689,7 +689,7 @@ function renderBalanceEvolutionChart() {
 
     document.querySelectorAll('button').forEach((btn) => {
       if (btn.dataset.voiceBound === '1') return;
-      const label = `${btn.id || ''}${btn.getAttribute('aria-label') || ''} ${btn.textContent || ''}`.toLowerCase();
+      const label = `${btn.id || ''} ${btn.getAttribute('aria-label') || ''} ${btn.textContent || ''}`.toLowerCase();
       if (/\b(microfone|falar|áudio|audio|voz)\b/.test(label)) {
         btn.dataset.voiceBound = '1';
         btn.addEventListener('click', (e) => {
@@ -702,8 +702,7 @@ function renderBalanceEvolutionChart() {
         });
       }
     });
-  }
-})();// --- PLANOS, ASSINATURAS, CHECKOUT (CARTÃO / PIX) E LGPD ---
+  }// --- PLANOS, ASSINATURAS, CHECKOUT (CARTÃO / PIX) E LGPD ---
   function resolvePlanKey(rawKey) {
     const k = String(rawKey || '').trim().toLowerCase();
     if (!k) return null;

@@ -2,6 +2,11 @@ function renderBalanceEvolutionChart() {
     const container = document.getElementById('balance-evolution-chart');
     if (!container) return;
 
+    const safeDateBR = (iso) =>
+      typeof formatDateBR === 'function' ? formatDateBR(iso) : String(iso || '');
+    const safeToday = () =>
+      typeof todayISO === 'function' ? todayISO() : new Date().toISOString().slice(0, 10);
+
     const sorted = [...state.transactions].sort((a, b) =>
       String(a.date || '').localeCompare(String(b.date || ''))
     );
@@ -19,7 +24,7 @@ function renderBalanceEvolutionChart() {
       const label = rawDate.length >= 10 ? `${rawDate.slice(8, 10)}/${rawDate.slice(5, 7)}` : 'Hoje';
       points.push({
         label,
-        dateFull: formatDateBR(rawDate),
+        dateFull: safeDateBR(rawDate),
         txDesc: String(tx.description || 'Lançamento'),
         txType: tx.type,
         txAmount: amt,
@@ -28,9 +33,10 @@ function renderBalanceEvolutionChart() {
     }
 
     if (!points.length) {
+      const today = safeToday();
       points.push({
         label: 'Hoje',
-        dateFull: formatDateBR(todayISO()),
+        dateFull: safeDateBR(today),
         txDesc: 'Sem lançamentos',
         txType: 'neutral',
         txAmount: 0,
@@ -145,13 +151,19 @@ function renderBalanceEvolutionChart() {
             : `${pt.dateFull} • ${pt.txDesc} (${sign}${fmtVal(pt.txAmount)}) → Saldo ${fmtVal(pt.value)}`;
       };
       bindReadout(lastPt);
-      container.querySelectorAll('.chart-point-group').forEach((g) => {
-        const idx = Number(g.dataset.pointIdx);
-        const pt = coords[idx];
-        if (!pt) return;
-        g.addEventListener('mouseenter', () => bindReadout(pt));
-        g.addEventListener('click', () => bindReadout(pt));
-      });
+
+      if (!container.dataset.chartBound) {
+        container.dataset.chartBound = '1';
+        const handlePoint = (ev) => {
+          const grp = ev.target && ev.target.closest ? ev.target.closest('.chart-point-group') : null;
+          if (!grp) return;
+          const idx = Number(grp.dataset.pointIdx);
+          const pt = coords[idx];
+          if (pt) bindReadout(pt);
+        };
+        container.addEventListener('mouseover', handlePoint);
+        container.addEventListener('click', handlePoint);
+      }
     }
   }
 
@@ -1924,6 +1936,8 @@ function renderBalanceEvolutionChart() {
 
   function initNavigationAndActions() {
     document.querySelectorAll('.nav-item[data-section]').forEach((btn) => {
+      if (btn.dataset.navBound) return;
+      btn.dataset.navBound = '1';
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         if (typeof showSection === 'function') showSection(btn.dataset.section);
@@ -1931,7 +1945,8 @@ function renderBalanceEvolutionChart() {
     });
 
     const hideBtn = typeof getHideBalanceButton === 'function' ? getHideBalanceButton() : null;
-    if (hideBtn) {
+    if (hideBtn && !hideBtn.dataset.hideBound) {
+      hideBtn.dataset.hideBound = '1';
       hideBtn.addEventListener('click', (e) => {
         e.preventDefault();
         state.hideBalance = !state.hideBalance;
@@ -1943,7 +1958,8 @@ function renderBalanceEvolutionChart() {
     const txForm =
       document.getElementById('transaction-form') ||
       document.getElementById('add-transaction-form');
-    if (txForm) {
+    if (txForm && !txForm.dataset.txBound) {
+      txForm.dataset.txBound = '1';
       txForm.addEventListener('submit', (e) => {
         e.preventDefault();
         const descEl = document.getElementById('description');
@@ -1978,14 +1994,16 @@ function renderBalanceEvolutionChart() {
 
     const startFilter = document.getElementById('filter-start-date');
     const endFilter = document.getElementById('filter-end-date');
-    if (startFilter) {
+    if (startFilter && !startFilter.dataset.filterBound) {
+      startFilter.dataset.filterBound = '1';
       startFilter.addEventListener('change', () => {
         state.filterStartDate = startFilter.value || '';
         saveState();
         renderTransactions();
       });
     }
-    if (endFilter) {
+    if (endFilter && !endFilter.dataset.filterBound) {
+      endFilter.dataset.filterBound = '1';
       endFilter.addEventListener('change', () => {
         state.filterEndDate = endFilter.value || '';
         saveState();

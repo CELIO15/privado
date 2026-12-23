@@ -47,13 +47,13 @@ function renderBalanceEvolutionChart() {
     });
 
     const linePath = coords
-      .map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x} ${c.y}`)
+      .map((c, i) => `${i === 0 ? 'M' : 'L'}${c.x} ${c.y}`)
       .join(' ');
 
     const baselineY = padTop + innerH;
     const areaPath =
-      `${linePath} L ${coords[coords.length - 1].x} ${baselineY} ` +
-      `L ${coords[0].x} ${baselineY} Z`;
+      `${linePath} L ${coords[coords.length - 1].x}${baselineY} ` +
+      `L ${coords[0].x}${baselineY} Z`;
 
     const lastPt = coords[coords.length - 1];
     const maxLabel = state.hideBalance ? 'R$ ••••' : formatBRL(maxVal);
@@ -139,7 +139,7 @@ function renderBalanceEvolutionChart() {
       if (state.hideBalance) {
         limitLabel.textContent = '••% da receita';
       } else if (referenceBase > 0) {
-        limitLabel.textContent = `${pct}% de ${formatBRL(referenceBase)}`;
+        limitLabel.textContent = `${pct}% de${formatBRL(referenceBase)}`;
       } else {
         limitLabel.textContent = 'Defina sua receita mensal';
       }
@@ -152,7 +152,7 @@ function renderBalanceEvolutionChart() {
       } else if (expense > referenceBase) {
         alertMsg.textContent = `Atenção: consumo acima da sua receita (${formatBRL(referenceBase)}).`;
       } else {
-        alertMsg.textContent = `Receita de referência: ${formatBRL(referenceBase)} (entradas: ${formatBRL(referenceIncome)}).`;
+        alertMsg.textContent = `Receita de referência: ${formatBRL(referenceBase)} (entradas:${formatBRL(referenceIncome)}).`;
       }
     }
 
@@ -203,7 +203,7 @@ function renderBalanceEvolutionChart() {
           tx.totalInstallments && tx.totalInstallments > 1
             ? ` <span style="font-size: 0.78rem; color: var(--text-secondary);">(${tx.installmentNumber || 1}/${tx.totalInstallments}x)</span>`
             : '';
-        const amountText = state.hideBalance ? `${sign} R$ ••••` : `${sign} ${formatBRL(tx.amount)}`;
+        const amountText = state.hideBalance ? `${sign} R$ ••••` : `${sign}${formatBRL(tx.amount)}`;
 
         return `
           <tr data-id="${escapeHtml(tx.id)}">
@@ -689,7 +689,7 @@ function renderBalanceEvolutionChart() {
 
     document.querySelectorAll('button').forEach((btn) => {
       if (btn.dataset.voiceBound === '1') return;
-      const label = `${btn.id || ''} ${btn.getAttribute('aria-label') || ''} ${btn.textContent || ''}`.toLowerCase();
+      const label = `${btn.id || ''}${btn.getAttribute('aria-label') || ''} ${btn.textContent || ''}`.toLowerCase();
       if (/\b(microfone|falar|áudio|audio|voz)\b/.test(label)) {
         btn.dataset.voiceBound = '1';
         btn.addEventListener('click', (e) => {
@@ -1486,459 +1486,22 @@ function renderBalanceEvolutionChart() {
       const upper = linha.toUpperCase();
       if (temTermoIgnorado(linha)) continue;
 
-      const batePrioridade = termosPrioritarios.some((t) => upper.includes(t));
-      if (batePrioridade) {
-        const naMesma = extrairValoresDaLinha(linha);
-        if (naMesma.length > 0) {
-          naMesma.sort((a, b) => {
-            if (a.hasRS !== b.hasRS) return b.hasRS - a.hasRS;
-            if (a.hasComma !== b.hasComma) return b.hasComma - a.hasComma;
-            return b.val - a.val;
-          });
-          return naMesma[0].val;
+      if (termosPrioritarios.some((t) => upper.includes(t))) {
+        const mesmos = extrairValoresDaLinha(linha);
+        if (mesmos.length) {
+          return mesmos[mesmos.length - 1].val;
         }
-
-        if (i + 1 < linhas.length) {
-          const naProxima = extrairValoresDaLinha(linhas[i + 1]);
-          if (naProxima.length > 0) {
-            naProxima.sort((a, b) => {
-              if (a.hasRS !== b.hasRS) return b.hasRS - a.hasRS;
-              if (a.hasComma !== b.hasComma) return b.hasComma - a.hasComma;
-              return b.val - a.val;
-            });
-            return naProxima[0].val;
-          }
+        const proximos = linhas[i + 1] ? extrairValoresDaLinha(linhas[i + 1]) : [];
+        if (proximos.length) {
+          return proximos[proximos.length - 1].val;
         }
       }
     }
 
-    return null;
+    const todos = linhas.flatMap((l) => extrairValoresDaLinha(l));
+    if (!todos.length) return null;
+
+    const comRS = todos.filter((x) => x.hasRS);
+    const pool = comRS.length ? comRS : todos;
+    return pool.reduce((max, cur) => (cur.val > max ? cur.val : max), pool[0].val);
   }
-
-  function extractMoneyTokensFromText(text) {
-    const paidStrict = extractPaidValueFromReceiptText(text);
-    if (paidStrict !== null) {
-      return [
-        {
-          val: paidStrict,
-          hasRS: true,
-          raw: `R$ ${paidStrict.toFixed(2).replace('.', ',')}`
-        }
-      ];
-    }
-
-    const cleaned = stripDatesHoursAndIdsFromText(text);
-    const regex =
-      /R\$\s*(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)|(\d{1,3}(?:[.\s]\d{3})+,\d{1,2}|\d+,\d{1,2})\b/gi;
-    const items = [];
-    for (const m of cleaned.matchAll(regex)) {
-      const hasRS = /R\$/i.test(m[0]);
-      const rawNum = (m[1] || m[2] || '').replace(/\s+/g, '');
-      const val = sanitizeReceiptAmount(parseCurrencyInput(rawNum));
-      if (val !== null && val < 5000000) {
-        items.push({ val, hasRS, raw: m[0].trim() });
-      }
-    }
-    return items;
-  }
-
-  function pickBestAmountFromOCRText(text, installments) {
-    const paidStrict = extractPaidValueFromReceiptText(text);
-    if (paidStrict !== null) return paidStrict;
-
-    const lines = String(text || '')
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-
-    const ignoreLineRegex =
-      /\b(chave\s*(?:de\s*)?acesso|protocolo|cnpj|cpf|lei\s*federal|tributos|nsu|nfc-?e|nf-?e|s[ée]rie|operadora|caixa|consulta|http|www\.|data\s*de\s*autoriza|emiss[aã]o|vencimento)\b/i;
-    const totalKeywords =
-      /\b(total|você\s*cobrou|voce\s*cobrou|valor\s*(?:da\s*)?(?:compra|pago|final|liquido|líquido)|a\s*pagar|aprovado|pix)\b/i;
-    const installmentLineRegex = /\(\s*\d{1,2}\s*[x×]|\b\d{1,2}\s*[x×]\s*R?\$|\bparcela/i;
-
-    const priorityAmounts = [];
-    const fallbackAmounts = [];
-
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (ignoreLineRegex.test(line)) continue;
-
-      const nextLine = lines[i + 1] || '';
-      const isInstallmentLine = installmentLineRegex.test(line);
-
-      let tokens = extractMoneyTokensFromText(line);
-      if (
-        !tokens.length &&
-        totalKeywords.test(line) &&
-        nextLine &&
-        !ignoreLineRegex.test(nextLine) &&
-        !installmentLineRegex.test(nextLine)
-      ) {
-        tokens = extractMoneyTokensFromText(nextLine);
-      }
-
-      if (!tokens.length) continue;
-
-      for (const tk of tokens) {
-        const cleanVal = sanitizeReceiptAmount(tk.val);
-        if (cleanVal === null) continue;
-
-        if (totalKeywords.test(line) && !isInstallmentLine) {
-          priorityAmounts.push(cleanVal);
-        } else if (!isInstallmentLine) {
-          fallbackAmounts.push(cleanVal);
-        }
-      }
-    }
-
-    if (priorityAmounts.length) return Math.max(...priorityAmounts);
-    if (fallbackAmounts.length) return Math.max(...fallbackAmounts);
-
-    if (installments > 1) {
-      for (const line of lines) {
-        if (ignoreLineRegex.test(line)) continue;
-        if (installmentLineRegex.test(line)) {
-          const instTokens = extractMoneyTokensFromText(line)
-            .map((t) => sanitizeReceiptAmount(t.val))
-            .filter((v) => v !== null);
-          if (instTokens.length) {
-            const multiplied = sanitizeReceiptAmount(Math.max(...instTokens) * installments);
-            if (multiplied !== null) return multiplied;
-          }
-        }
-      }
-    }
-
-    return 0;
-  }
-
-  async function extractReceiptWithOCR(sourceBlob) {
-    if (typeof Tesseract === 'undefined') {
-      return {
-        amount: 0,
-        installments: 1,
-        paymentMethod: 'cash',
-        description: 'Compra via Comprovante',
-        source: 'none'
-      };
-    }
-
-    const { data } = await Tesseract.recognize(sourceBlob, 'por');
-    const text = (data && data.text) || '';
-    const installments = detectInstallmentsFromText(text);
-    const amount = pickBestAmountFromOCRText(text, installments);
-
-    let description = 'Compra via Comprovante';
-    if (/mercado\s*pago/i.test(text)) description = 'Mercado Pago';
-
-    return {
-      amount,
-      installments,
-      paymentMethod: installments > 1 ? 'installment' : 'cash',
-      description,
-      source: 'ocr'
-    };
-  }
-
-  async function extractReceiptWithAI(file) {
-    const { blob: lightBlob, mimeType } = await shrinkImageLeve(file);
-    const apiKey = getGeminiApiKey();
-
-    if (!apiKey) return await extractReceiptWithOCR(lightBlob);
-
-    try {
-      const base64Data = await blobToBase64(lightBlob);
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 20000);
-
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  { inline_data: { mime_type: mimeType, data: base64Data } },
-                  {
-                    text:
-                      'Extraia os dados financeiros deste comprovante.\n' +
-                      '- "amount": valor total como número.\n' +
-                      '- "installments": quantidade de parcelas (1 se à vista).\n' +
-                      '- "description": nome curto do estabelecimento ou meio de pagamento.\n' +
-                      'Responda apenas em JSON válido.'
-                  }
-                ]
-              }
-            ],
-            generationConfig: {
-              temperature: 0,
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: 'OBJECT',
-                properties: {
-                  amount: { type: 'NUMBER' },
-                  installments: { type: 'INTEGER' },
-                  description: { type: 'STRING' }
-                },
-                required: ['amount', 'installments']
-              }
-            }
-          })
-        }
-      );
-
-      clearTimeout(timeoutId);
-      if (!response.ok) throw new Error(`Falha na API Gemini (${response.status})`);
-
-      const data = await response.json();
-      const rawText =
-        data &&
-        data.candidates &&
-        data.candidates[0] &&
-        data.candidates[0].content &&
-        data.candidates[0].content.parts &&
-        data.candidates[0].content.parts[0] &&
-        data.candidates[0].content.parts[0].text;
-
-      const parsed = JSON.parse(rawText || '{}');
-      const rawAmount =
-        typeof parsed.amount === 'string' ? parseCurrencyInput(parsed.amount) : Number(parsed.amount);
-      const amount = sanitizeReceiptAmount(rawAmount) ?? 0;
-      const installments = Math.max(1, Math.min(120, parseInt(parsed.installments, 10) || 1));
-      const description = String(parsed.description || '').trim() || 'Compra via Comprovante';
-
-      if (amount <= 0) return await extractReceiptWithOCR(lightBlob);
-
-      return {
-        amount,
-        installments,
-        paymentMethod: installments > 1 ? 'installment' : 'cash',
-        description,
-        source: 'ai'
-      };
-    } catch (aiErr) {
-      console.warn('Falha ou demora na IA, usando fallback OCR:', aiErr);
-      return await extractReceiptWithOCR(lightBlob);
-    }
-  }
-
-  function populateTransactionFormFromReceipt(parsed) {
-    const descInput = document.getElementById('description');
-    const amountInput = document.getElementById('amount');
-    const dateInput = document.getElementById('date');
-    const typeSelect = document.getElementById('type');
-    const installmentsInput = document.getElementById('installments');
-
-    const safeAmount = sanitizeReceiptAmount(parsed && parsed.amount);
-    if (descInput && parsed.description) descInput.value = parsed.description;
-    if (amountInput && safeAmount !== null && safeAmount > 0) amountInput.value = safeAmount.toFixed(2);
-    if (dateInput && !dateInput.value) dateInput.value = todayISO();
-    if (typeSelect) typeSelect.value = 'expense';
-    if (installmentsInput) installmentsInput.value = String(parsed.installments || 1);
-  }
-
-  async function handleReceiptFile(file) {
-    if (!file || isProcessingReceipt) return;
-    isProcessingReceipt = true;
-    notifyUser('Lendo comprovante...', 0);
-
-    try {
-      const parsed = await extractReceiptWithAI(file);
-      const safeAmount = sanitizeReceiptAmount(parsed && parsed.amount);
-
-      if (safeAmount === null || safeAmount <= 0) {
-        notifyUser('Não foi possível ler o valor. Preencha manualmente.', 4000);
-        return;
-      }
-
-      populateTransactionFormFromReceipt({ ...parsed, amount: safeAmount });
-
-      const catEl = document.getElementById('category');
-      const dateEl = document.getElementById('date');
-      const typeEl = document.getElementById('type');
-      const descEl = document.getElementById('description');
-      const instEl = document.getElementById('installments');
-
-      const created = addTransaction({
-        description:
-          (descEl && descEl.value && descEl.value.trim()) ||
-          parsed.description ||
-          'Compra via Comprovante',
-        amount: safeAmount,
-        type: (typeEl && typeEl.value) || 'expense',
-        category: (catEl && catEl.value) || 'Outros',
-        date: (dateEl && dateEl.value) || todayISO(),
-        totalInstallments: Math.max(
-          1,
-          parseInt((instEl && instEl.value) || parsed.installments || 1, 10) || 1
-        ),
-        isPaid: true
-      });
-
-      if (!created.length) {
-        notifyUser('Lançamento já registrado.', 2500);
-        return;
-      }
-
-      notifyUser('Lançamento adicionado!', 2500);
-    } catch (err) {
-      console.error('Erro ao processar comprovante:', err);
-      notifyUser('Erro ao ler o comprovante.', 3500);
-    } finally {
-      isProcessingReceipt = false;
-    }
-  }
-
-  function initReceiptScanner() {
-    const fileInput =
-      document.getElementById('receipt-file-input') ||
-      document.getElementById('scan-receipt-input') ||
-      document.querySelector('input[type="file"]');
-
-    const scanBtn =
-      document.getElementById('scan-receipt-btn') ||
-      document.getElementById('btn-scan-receipt') ||
-      document.querySelector('[data-action="scan-receipt"]');
-
-    if (scanBtn && fileInput) {
-      scanBtn.addEventListener('click', () => {
-        if (isProcessingReceipt) return;
-        fileInput.click();
-      });
-    }
-
-    if (fileInput) {
-      fileInput.addEventListener('change', async (e) => {
-        const inputEl = e.target;
-        const file = inputEl && inputEl.files && inputEl.files[0];
-        if (!file) return;
-        await handleReceiptFile(file);
-        inputEl.value = '';
-      });
-    }
-  }
-
-  function initPrintExport() {
-    const triggerPrint = (e) => {
-      if (e) e.preventDefault();
-      try {
-        window.print();
-      } catch (err) {
-        console.error('Erro ao abrir impressão:', err);
-        notifyUser('Não foi possível abrir a impressão neste navegador.', 3000);
-      }
-    };
-
-    document
-      .querySelectorAll(
-        '#print-btn, #export-pdf-btn, #export-print-btn, #btn-print, #btn-export-pdf, [data-action="print"], [data-action="export-pdf"]'
-      )
-      .forEach((btn) => btn.addEventListener('click', triggerPrint));
-
-    document.querySelectorAll('button, a').forEach((el) => {
-      const txt = (el.textContent || '').trim().toLowerCase();
-      if (txt.includes('imprimir') || txt.includes('exportar pdf') || txt.includes('pdf')) {
-        if (!el.dataset.printBound) {
-          el.dataset.printBound = '1';
-          el.addEventListener('click', triggerPrint);
-        }
-      }
-    });
-  }
-
-  function initNavigationAndActions() {
-    document.querySelectorAll('.nav-item[data-section]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        if (typeof showSection === 'function') showSection(btn.dataset.section);
-      });
-    });
-
-    const hideBtn = typeof getHideBalanceButton === 'function' ? getHideBalanceButton() : null;
-    if (hideBtn) {
-      hideBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        state.hideBalance = !state.hideBalance;
-        saveState();
-        renderAll();
-      });
-    }
-
-    const txForm =
-      document.getElementById('transaction-form') ||
-      document.getElementById('add-transaction-form');
-    if (txForm) {
-      txForm.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const descEl = document.getElementById('description');
-        const amtEl = document.getElementById('amount');
-        const typeEl = document.getElementById('type');
-        const catEl = document.getElementById('category');
-        const dateEl = document.getElementById('date');
-        const instEl = document.getElementById('installments');
-
-        const amount = sanitizeReceiptAmount(parseCurrencyInput(amtEl ? amtEl.value : 0));
-        if (!amount || amount <= 0) {
-          notifyUser('Informe um valor válido maior que zero.', 3000);
-          return;
-        }
-
-        const totalInstallments = instEl ? Math.max(1, parseInt(instEl.value, 10) || 1) : 1;
-
-        addTransaction({
-          description: descEl ? descEl.value : 'Lançamento',
-          amount,
-          type: typeEl ? typeEl.value : 'expense',
-          category: catEl ? catEl.value : 'Outros',
-          date: dateEl && dateEl.value ? dateEl.value : todayISO(),
-          totalInstallments
-        });
-
-        txForm.reset();
-        if (dateEl) dateEl.value = todayISO();
-        notifyUser('Lançamento salvo!', 2500);
-      });
-    }
-
-    const startFilter = document.getElementById('filter-start-date');
-    const endFilter = document.getElementById('filter-end-date');
-    if (startFilter) {
-      startFilter.addEventListener('change', () => {
-        state.filterStartDate = startFilter.value || '';
-        saveState();
-        renderTransactions();
-      });
-    }
-    if (endFilter) {
-      endFilter.addEventListener('change', () => {
-        state.filterEndDate = endFilter.value || '';
-        saveState();
-        renderTransactions();
-      });
-    }
-
-    initPrintExport();
-    if (typeof setGeminiApiKey === 'function') window.setGeminiKey = setGeminiApiKey;
-  }
-
-  document.addEventListener('DOMContentLoaded', () => {
-    try {
-      if (typeof loadState === 'function') loadState();
-      const dateInput = document.getElementById('date');
-      if (dateInput && !dateInput.value && typeof todayISO === 'function') dateInput.value = todayISO();
-      initNavigationAndActions();
-      initVoiceInput();
-      initSubscriptionPlans();
-      initReceiptScanner();
-      if (typeof resetVoicePrompt === 'function') resetVoicePrompt();
-      if (typeof showSection === 'function') showSection(state.activeSection || 'dashboard-section');
-      renderAll();
-    } catch (err) {
-      console.error('Falha na inicialização do script.js:', err);
-    }
-  });
-})();

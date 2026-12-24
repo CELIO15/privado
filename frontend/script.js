@@ -139,7 +139,7 @@ function renderBalanceEvolutionChart() {
       if (state.hideBalance) {
         limitLabel.textContent = '••% da receita';
       } else if (referenceBase > 0) {
-        limitLabel.textContent = `${pct}% de${formatBRL(referenceBase)}`;
+        limitLabel.textContent = `${pct}% de ${formatBRL(referenceBase)}`;
       } else {
         limitLabel.textContent = 'Defina sua receita mensal';
       }
@@ -152,7 +152,7 @@ function renderBalanceEvolutionChart() {
       } else if (expense > referenceBase) {
         alertMsg.textContent = `Atenção: consumo acima da sua receita (${formatBRL(referenceBase)}).`;
       } else {
-        alertMsg.textContent = `Receita de referência: ${formatBRL(referenceBase)} (entradas:${formatBRL(referenceIncome)}).`;
+        alertMsg.textContent = `Receita de referência: ${formatBRL(referenceBase)} (entradas: ${formatBRL(referenceIncome)}).`;
       }
     }
 
@@ -203,7 +203,7 @@ function renderBalanceEvolutionChart() {
           tx.totalInstallments && tx.totalInstallments > 1
             ? ` <span style="font-size: 0.78rem; color: var(--text-secondary);">(${tx.installmentNumber || 1}/${tx.totalInstallments}x)</span>`
             : '';
-        const amountText = state.hideBalance ? `${sign} R$ ••••` : `${sign}${formatBRL(tx.amount)}`;
+        const amountText = state.hideBalance ? `${sign} R$ ••••` : `${sign} ${formatBRL(tx.amount)}`;
 
         return `
           <tr data-id="${escapeHtml(tx.id)}">
@@ -689,7 +689,7 @@ function renderBalanceEvolutionChart() {
 
     document.querySelectorAll('button').forEach((btn) => {
       if (btn.dataset.voiceBound === '1') return;
-      const label = `${btn.id || ''}${btn.getAttribute('aria-label') || ''} ${btn.textContent || ''}`.toLowerCase();
+      const label = `${btn.id || ''} ${btn.getAttribute('aria-label') || ''} ${btn.textContent || ''}`.toLowerCase();
       if (/\b(microfone|falar|áudio|audio|voz)\b/.test(label)) {
         btn.dataset.voiceBound = '1';
         btn.addEventListener('click', (e) => {
@@ -703,10 +703,45 @@ function renderBalanceEvolutionChart() {
       }
     });
   }// --- PLANOS, ASSINATURAS, CHECKOUT (CARTÃO / PIX) E LGPD ---
+  const _PLAN_RULES =
+    typeof PLAN_RULES === 'object' && PLAN_RULES
+      ? PLAN_RULES
+      : {
+          trial_7d: {
+            id: 'trial_7d',
+            label: 'Teste Grátis (7 Dias)',
+            durationDays: 7,
+            alertOnDay: 6,
+            summary: '7 dias grátis com aviso no 6º dia.'
+          },
+          monthly: {
+            id: 'monthly',
+            label: 'Plano Mensal',
+            durationDays: 30,
+            alertOnDay: 27,
+            summary: 'Cobrança mensal com aviso prévio.'
+          },
+          annual: {
+            id: 'annual',
+            label: 'Plano Anual',
+            durationDays: 365,
+            alertOnDay: 358,
+            summary: 'Cobrança anual com aviso prévio.'
+          }
+        };
+
+  const _LGPD_VERSION = typeof LGPD_POLICY_VERSION === 'string' ? LGPD_POLICY_VERSION : '1.0';
+  const _SUB_ENDPOINT =
+    typeof SUBSCRIPTION_ENDPOINT === 'string' ? SUBSCRIPTION_ENDPOINT : '/api/subscriptions/checkout';
+  const _LGPD_ENDPOINT =
+    typeof LGPD_OPT_OUT_ENDPOINT === 'string' ? LGPD_OPT_OUT_ENDPOINT : '/api/lgpd/opt-out';
+  const _MAX_SIDE = typeof MAX_IMAGE_SIDE === 'number' ? MAX_IMAGE_SIDE : 1280;
+  const _JPEG_QUALITY = typeof JPEG_QUALITY === 'number' ? JPEG_QUALITY : 0.82;
+
   function resolvePlanKey(rawKey) {
     const k = String(rawKey || '').trim().toLowerCase();
     if (!k) return null;
-    if (PLAN_RULES[k]) return k;
+    if (_PLAN_RULES[k]) return k;
     if (k.includes('trial') || k.includes('teste') || k.includes('7')) return 'trial_7d';
     if (k.includes('month') || k.includes('mensal')) return 'monthly';
     if (k.includes('year') || k.includes('annual') || k.includes('anual')) return 'annual';
@@ -714,16 +749,17 @@ function renderBalanceEvolutionChart() {
   }
 
   function recordLgpdConsent({ action, channel, email, phone, planId, notes }) {
+    if (!Array.isArray(state.lgpdConsentLog)) state.lgpdConsentLog = [];
     const entry = {
       id: `lgpd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       action: action || 'consent_granted',
       legalBasis: 'consent_and_contract_execution_lgpd',
       purpose: 'expiration_and_renewal_notifications_whatsapp_email',
-      policyVersion: LGPD_POLICY_VERSION,
+      policyVersion: _LGPD_VERSION,
       planId: planId || null,
       channel: channel || 'whatsapp_email',
-      maskedEmail: email ? maskEmailForUI(email) : null,
-      maskedPhone: phone ? maskPhoneForUI(phone) : null,
+      maskedEmail: email && typeof maskEmailForUI === 'function' ? maskEmailForUI(email) : null,
+      maskedPhone: phone && typeof maskPhoneForUI === 'function' ? maskPhoneForUI(phone) : null,
       notes: notes || '',
       timestamp: new Date().toISOString()
     };
@@ -735,12 +771,15 @@ function renderBalanceEvolutionChart() {
   }
 
   function buildSubscriptionRecord({ planKey, email, phone, paymentMethod, consentAccepted }) {
-    const rule = PLAN_RULES[planKey] || PLAN_RULES.monthly;
+    const rule = _PLAN_RULES[planKey] || _PLAN_RULES.monthly;
     const startDate = todayISO();
     const expirationDate = addDaysISO(startDate, rule.durationDays);
     const alertDate = addDaysISO(startDate, rule.alertOnDay);
     const cleanEmail = String(email || '').trim().toLowerCase();
-    const cleanPhone = normalizePhoneBR(phone);
+    const cleanPhone =
+      typeof normalizePhoneBR === 'function'
+        ? normalizePhoneBR(phone)
+        : String(phone || '').replace(/\D/g, '');
     const method = paymentMethod === 'pix' ? 'pix' : 'card';
 
     return {
@@ -765,7 +804,7 @@ function renderBalanceEvolutionChart() {
       lgpd: {
         consentGiven: Boolean(consentAccepted),
         consentTimestamp: new Date().toISOString(),
-        policyVersion: LGPD_POLICY_VERSION,
+        policyVersion: _LGPD_VERSION,
         purpose: 'Notificação prévia de vencimento e renovação do plano via WhatsApp e e-mail',
         retentionNote: 'Dados mantidos enquanto a assinatura estiver ativa ou até solicitação de revogação/exclusão.'
       }
@@ -773,13 +812,21 @@ function renderBalanceEvolutionChart() {
   }
 
   async function syncSubscriptionWithBackend(subscriptionRecord) {
+    const isTrial = subscriptionRecord.planId === 'trial_7d';
     const payload = {
       subscriptionId: subscriptionRecord.subscriptionId,
       planId: subscriptionRecord.planId,
+      planName: subscriptionRecord.planLabel,
+      mode: isTrial ? 'trial' : 'upgrade',
+      isTrial,
       paymentMethod: subscriptionRecord.paymentMethod,
       startDate: subscriptionRecord.startDate,
       alertDate: subscriptionRecord.alertDate,
       expirationDate: subscriptionRecord.expirationDate,
+      email: subscriptionRecord.contact.email,
+      phone: subscriptionRecord.contact.whatsapp,
+      whatsapp: subscriptionRecord.contact.whatsapp,
+      whatsappConsent: Boolean(subscriptionRecord.lgpd && subscriptionRecord.lgpd.consentGiven),
       contact: {
         email: subscriptionRecord.contact.email,
         whatsapp: subscriptionRecord.contact.whatsapp
@@ -789,7 +836,7 @@ function renderBalanceEvolutionChart() {
     };
 
     try {
-      const res = await fetch(SUBSCRIPTION_ENDPOINT, {
+      const res = await fetch(_SUB_ENDPOINT, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -816,7 +863,7 @@ function renderBalanceEvolutionChart() {
       optedOut: true,
       optedOutAt: new Date().toISOString()
     };
-    current.lgpd.consentRevokedAt = new Date().toISOString();
+    if (current.lgpd) current.lgpd.consentRevokedAt = new Date().toISOString();
 
     recordLgpdConsent({
       action: 'consent_revoked_opt_out',
@@ -830,13 +877,13 @@ function renderBalanceEvolutionChart() {
     saveState();
 
     try {
-      await fetch(LGPD_OPT_OUT_ENDPOINT, {
+      await fetch(_LGPD_ENDPOINT, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           subscriptionId: current.subscriptionId,
           optedOutAt: current.notifications.optedOutAt,
-          policyVersion: LGPD_POLICY_VERSION
+          policyVersion: _LGPD_VERSION
         })
       });
     } catch (_) {}
@@ -881,8 +928,8 @@ function renderBalanceEvolutionChart() {
 
   function openPlanCheckout(rawPlanKey) {
     const planKey = resolvePlanKey(rawPlanKey) || 'monthly';
-    pendingCheckoutPlanKey = planKey;
-    const rule = PLAN_RULES[planKey];
+    if (typeof pendingCheckoutPlanKey !== 'undefined') pendingCheckoutPlanKey = planKey;
+    const rule = _PLAN_RULES[planKey];
 
     const modalOrBox = document.getElementById('plan-checkout-modal') || document.getElementById('plan-checkout-panel');
     if (modalOrBox) {
@@ -929,7 +976,7 @@ function renderBalanceEvolutionChart() {
   }
 
   function closePlanCheckout() {
-    pendingCheckoutPlanKey = null;
+    if (typeof pendingCheckoutPlanKey !== 'undefined') pendingCheckoutPlanKey = null;
     const modalOrBox = document.getElementById('plan-checkout-modal') || document.getElementById('plan-checkout-panel');
     if (modalOrBox) {
       modalOrBox.style.display = 'none';
@@ -941,7 +988,8 @@ function renderBalanceEvolutionChart() {
     if (e) e.preventDefault();
 
     const planInput = document.getElementById('checkout-plan-input');
-    const planKey = resolvePlanKey((planInput && planInput.value) || pendingCheckoutPlanKey) || 'monthly';
+    const fallbackKey = typeof pendingCheckoutPlanKey !== 'undefined' ? pendingCheckoutPlanKey : 'monthly';
+    const planKey = resolvePlanKey((planInput && planInput.value) || fallbackKey) || 'monthly';
     const methodEl = document.getElementById('checkout-payment-method');
     const paymentMethod = methodEl && methodEl.value === 'pix' ? 'pix' : 'card';
 
@@ -960,13 +1008,22 @@ function renderBalanceEvolutionChart() {
     const rawEmail = emailEl ? emailEl.value : '';
     const consentAccepted = Boolean(consentEl && consentEl.checked);
 
-    if (!isValidPhoneBR(rawPhone)) {
+    const validPhone =
+      typeof isValidPhoneBR === 'function'
+        ? isValidPhoneBR(rawPhone)
+        : String(rawPhone).replace(/\D/g, '').length >= 10;
+    const validEmail =
+      typeof isValidEmail === 'function'
+        ? isValidEmail(rawEmail)
+        : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(rawEmail).trim());
+
+    if (!validPhone) {
       notifyUser('Informe um WhatsApp válido com DDD.', 3500);
       if (phoneEl) phoneEl.focus();
       return;
     }
 
-    if (!isValidEmail(rawEmail)) {
+    if (!validEmail) {
       notifyUser('Informe um e-mail válido.', 3500);
       if (emailEl) emailEl.focus();
       return;
@@ -1115,10 +1172,10 @@ function renderBalanceEvolutionChart() {
       return;
     }
 
-    const emailDisplay = state.hideBalance
+    const emailDisplay = state.hideBalance && typeof maskEmailForUI === 'function'
       ? maskEmailForUI(sub.contact && sub.contact.email)
       : escapeHtml((sub.contact && sub.contact.email) || '-');
-    const phoneDisplay = state.hideBalance
+    const phoneDisplay = state.hideBalance && typeof maskPhoneForUI === 'function'
       ? maskPhoneForUI(sub.contact && sub.contact.whatsapp)
       : escapeHtml((sub.contact && sub.contact.whatsapp) || '-');
 
@@ -1129,7 +1186,7 @@ function renderBalanceEvolutionChart() {
     card.innerHTML = `
       <div style="border: 1px solid rgba(148,163,184,0.18); border-radius: 10px; padding: 10px 12px; background: rgba(15,23,42,0.35); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
         <div style="font-size: 0.74rem; color: #cbd5e1;">
-          <strong>${escapeHtml(sub.planLabel)}</strong> (${methodLabel}) •${escapeHtml(alertStatusText)} • ${phoneDisplay} /${emailDisplay}
+          <strong>${escapeHtml(sub.planLabel)}</strong> (${methodLabel}) • ${escapeHtml(alertStatusText)} • ${phoneDisplay} / ${emailDisplay}
         </div>
         <div style="display: flex; gap: 8px;">
           ${
@@ -1175,7 +1232,7 @@ function renderBalanceEvolutionChart() {
     if (!listEl) return;
 
     const { balance, referenceIncome } = computeSummary();
-    if (!state.goals.length) {
+    if (!Array.isArray(state.goals) || !state.goals.length) {
       listEl.innerHTML =
         '<p style="color: var(--text-secondary); font-size: 0.9rem;">Nenhuma meta cadastrada ainda. Crie uma meta personalizada com o valor do seu objetivo.</p>';
       return;
@@ -1202,7 +1259,7 @@ function renderBalanceEvolutionChart() {
               <span style="font-size: 0.85rem; color: var(--text-secondary);">${pct}%</span>
             </div>
             <div style="font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 8px;">
-              ${currentText} de${targetText}
+              ${currentText} de ${targetText}
             </div>
             <div style="width: 100%; height: 8px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden;">
               <div style="width: ${pct}%; height: 100%; background: #3b82f6;"></div>
@@ -1226,11 +1283,13 @@ function renderBalanceEvolutionChart() {
   function hasRecentDuplicateTransaction(description, amount, installments, baseDate) {
     const now = Date.now();
     const sig = `${String(description || '').trim().toLowerCase()}|${Number(amount).toFixed(2)}|${installments}|${baseDate}`;
-    if (sig === lastReceiptSignature && now - lastReceiptTimestamp < 5000) {
+    const prevSig = typeof lastReceiptSignature !== 'undefined' ? lastReceiptSignature : '';
+    const prevTs = typeof lastReceiptTimestamp !== 'undefined' ? lastReceiptTimestamp : 0;
+    if (sig === prevSig && now - prevTs < 5000) {
       return true;
     }
-    lastReceiptSignature = sig;
-    lastReceiptTimestamp = now;
+    if (typeof lastReceiptSignature !== 'undefined') lastReceiptSignature = sig;
+    if (typeof lastReceiptTimestamp !== 'undefined') lastReceiptTimestamp = now;
     return false;
   }
 
@@ -1244,7 +1303,9 @@ function renderBalanceEvolutionChart() {
     isPaid = true,
     skipDuplicateGuard = false
   }) {
-    const cleanAmount = sanitizeReceiptAmount(amount) ?? Math.abs(Number(amount) || 0);
+    const cleanAmount =
+      (typeof sanitizeReceiptAmount === 'function' ? sanitizeReceiptAmount(amount) : null) ??
+      Math.abs(Number(amount) || 0);
     if (!cleanAmount || cleanAmount <= 0) return [];
 
     const installments = Math.max(1, Math.min(120, parseInt(totalInstallments, 10) || 1));
@@ -1338,7 +1399,7 @@ function renderBalanceEvolutionChart() {
           }
 
           const maxSide = Math.max(w, h);
-          const ratio = maxSide > MAX_IMAGE_SIDE ? MAX_IMAGE_SIDE / maxSide : 1;
+          const ratio = maxSide > _MAX_SIDE ? _MAX_SIDE / maxSide : 1;
           const outW = Math.max(1, Math.round(w * ratio));
           const outH = Math.max(1, Math.round(h * ratio));
 
@@ -1368,7 +1429,7 @@ function renderBalanceEvolutionChart() {
               }
             },
             'image/jpeg',
-            JPEG_QUALITY
+            _JPEG_QUALITY
           );
         } catch (_) {
           URL.revokeObjectURL(url);
@@ -1467,8 +1528,16 @@ function renderBalanceEvolutionChart() {
       const encontrados = [];
       for (const m of limpa.matchAll(regex)) {
         const bruto = (m[1] || m[2] || '').replace(/\s+/g, '');
-        const parsed = parseCurrencyInput(bruto);
-        const val = sanitizeReceiptAmount(parsed);
+        const parsed =
+          typeof parseCurrencyInput === 'function'
+            ? parseCurrencyInput(bruto)
+            : Number(bruto.replace(/\./g, '').replace(',', '.'));
+        const val =
+          typeof sanitizeReceiptAmount === 'function'
+            ? sanitizeReceiptAmount(parsed)
+            : Number.isFinite(parsed)
+              ? parsed
+              : null;
         if (val !== null) {
           encontrados.push({
             val,

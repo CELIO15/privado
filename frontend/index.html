@@ -135,7 +135,7 @@
               </svg>
             </button>
 
-            <div id="voice-waves" class="voice-waves" aria-hidden="true">
+            <div id="voice-wave" class="voice-waves" aria-hidden="true">
               <span></span><span></span><span></span><span></span><span></span>
             </div>
 
@@ -418,12 +418,45 @@
     </main>
   </div>
 
-  <!-- Fallback OCR local via Tesseract.js -->
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <!-- Fallback OCR local via Tesseract.js (carregamento não bloqueante / sob demanda) -->
   <script>
     // Opcional para testes locais; em produção, prefira proteger a chave via backend
     window.GEMINI_API_KEY = window.GEMINI_API_KEY || '';
+
+    window.ensureTesseractLoaded = function ensureTesseractLoaded() {
+      if (window.Tesseract) return Promise.resolve(window.Tesseract);
+      if (window.__tesseractLoadingPromise) return window.__tesseractLoadingPromise;
+
+      window.__tesseractLoadingPromise = new Promise((resolve) => {
+        const existing = document.querySelector('script[data-tesseract-ocr="1"]');
+        if (existing) {
+          existing.addEventListener('load', () => resolve(window.Tesseract || null), { once: true });
+          existing.addEventListener('error', () => resolve(null), { once: true });
+          return;
+        }
+
+        const s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+        s.async = true;
+        s.dataset.tesseractOcr = '1';
+        s.onload = () => resolve(window.Tesseract || null);
+        s.onerror = () => {
+          console.warn('OCR local (Tesseract) indisponível no momento; seguindo sem travar o app.');
+          resolve(null);
+        };
+        document.body.appendChild(s);
+      });
+
+      return window.__tesseractLoadingPromise;
+    };
+
+    window.addEventListener('load', () => {
+      const trigger = document.getElementById('scan-receipt-btn');
+      const fileInput = document.getElementById('receipt-file-input');
+      if (trigger) trigger.addEventListener('click', () => { window.ensureTesseractLoaded(); }, { once: true });
+      if (fileInput) fileInput.addEventListener('change', () => { window.ensureTesseractLoaded(); }, { once: true });
+    });
   </script>
-  <script src="script.js?v=1.0.2"></script>
+  <script src="script.js?v=1.0.3" defer></script>
 </body>
 </html>

@@ -109,6 +109,34 @@ function renderBalanceEvolutionChart() {
     `;
   }
 
+  if (typeof computeSummary !== 'function') {
+    function computeSummary() {
+      const txs =
+        typeof state !== 'undefined' && Array.isArray(state.transactions)
+          ? state.transactions
+          : [];
+      let income = 0;
+      let expense = 0;
+      let investment = 0;
+
+      for (const tx of txs) {
+        const amt = Number(tx && tx.amount) || 0;
+        if (!Number.isFinite(amt)) continue;
+        if (tx.type === 'income') {
+          income += amt;
+        } else if (tx.type === 'investment') {
+          investment += amt;
+        } else {
+          expense += amt;
+        }
+      }
+
+      const balance = income - expense - investment;
+      const referenceIncome = income;
+      return { income, expense, investment, balance, referenceIncome };
+    }
+  }
+
   function renderDashboard() {
     const { income, expense, investment, balance, referenceIncome } = computeSummary();
     const mask = (val) => (state.hideBalance ? 'R$ ••••' : formatBRL(val));

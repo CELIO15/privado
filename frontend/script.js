@@ -139,7 +139,7 @@ function renderBalanceEvolutionChart() {
       if (state.hideBalance) {
         limitLabel.textContent = '••% da receita';
       } else if (referenceBase > 0) {
-        limitLabel.textContent = `${pct}% de ${formatBRL(referenceBase)}`;
+        limitLabel.textContent = `${pct}% de${formatBRL(referenceBase)}`;
       } else {
         limitLabel.textContent = 'Defina sua receita mensal';
       }
@@ -152,7 +152,7 @@ function renderBalanceEvolutionChart() {
       } else if (expense > referenceBase) {
         alertMsg.textContent = `Atenção: consumo acima da sua receita (${formatBRL(referenceBase)}).`;
       } else {
-        alertMsg.textContent = `Receita de referência: ${formatBRL(referenceBase)} (entradas: ${formatBRL(referenceIncome)}).`;
+        alertMsg.textContent = `Receita de referência: ${formatBRL(referenceBase)} (entradas:${formatBRL(referenceIncome)}).`;
       }
     }
 
@@ -203,7 +203,7 @@ function renderBalanceEvolutionChart() {
           tx.totalInstallments && tx.totalInstallments > 1
             ? ` <span style="font-size: 0.78rem; color: var(--text-secondary);">(${tx.installmentNumber || 1}/${tx.totalInstallments}x)</span>`
             : '';
-        const amountText = state.hideBalance ? `${sign} R$ ••••` : `${sign} ${formatBRL(tx.amount)}`;
+        const amountText = state.hideBalance ? `${sign} R$ ••••` : `${sign}${formatBRL(tx.amount)}`;
 
         return `
           <tr data-id="${escapeHtml(tx.id)}">
@@ -689,7 +689,7 @@ function renderBalanceEvolutionChart() {
 
     document.querySelectorAll('button').forEach((btn) => {
       if (btn.dataset.voiceBound === '1') return;
-      const label = `${btn.id || ''} ${btn.getAttribute('aria-label') || ''} ${btn.textContent || ''}`.toLowerCase();
+      const label = `${btn.id || ''}${btn.getAttribute('aria-label') || ''} ${btn.textContent || ''}`.toLowerCase();
       if (/\b(microfone|falar|áudio|audio|voz)\b/.test(label)) {
         btn.dataset.voiceBound = '1';
         btn.addEventListener('click', (e) => {
@@ -1129,7 +1129,7 @@ function renderBalanceEvolutionChart() {
     card.innerHTML = `
       <div style="border: 1px solid rgba(148,163,184,0.18); border-radius: 10px; padding: 10px 12px; background: rgba(15,23,42,0.35); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
         <div style="font-size: 0.74rem; color: #cbd5e1;">
-          <strong>${escapeHtml(sub.planLabel)}</strong> (${methodLabel}) • ${escapeHtml(alertStatusText)} • ${phoneDisplay} / ${emailDisplay}
+          <strong>${escapeHtml(sub.planLabel)}</strong> (${methodLabel}) •${escapeHtml(alertStatusText)} • ${phoneDisplay} /${emailDisplay}
         </div>
         <div style="display: flex; gap: 8px;">
           ${
@@ -1202,7 +1202,7 @@ function renderBalanceEvolutionChart() {
               <span style="font-size: 0.85rem; color: var(--text-secondary);">${pct}%</span>
             </div>
             <div style="font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 8px;">
-              ${currentText} de ${targetText}
+              ${currentText} de${targetText}
             </div>
             <div style="width: 100%; height: 8px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden;">
               <div style="width: ${pct}%; height: 100%; background: #3b82f6;"></div>

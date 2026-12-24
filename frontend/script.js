@@ -703,6 +703,7 @@ function renderBalanceEvolutionChart() {
       }
     });
   }// --- PLANOS, ASSINATURAS, CHECKOUT (CARTÃO / PIX) E LGPD ---
+  function resolvePlanKey(rawKey) {
     const k = String(rawKey || '').trim().toLowerCase();
     if (!k) return null;
     if (PLAN_RULES[k]) return k;

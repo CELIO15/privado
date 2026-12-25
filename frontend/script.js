@@ -1,4 +1,293 @@
-function renderBalanceEvolutionChart() {
+(() => {
+  'use strict';
+
+  const STORAGE_KEY = 'meu_financeiro_state_v1';
+  const USERS_KEY = 'meu_financeiro_users_v1';
+  const SESSION_KEY = 'meu_financeiro_session_v1';
+  const SUBSCRIPTION_ENDPOINT = '/api/subscriptions/checkout';
+  const LGPD_OPT_OUT_ENDPOINT = '/api/lgpd/opt-out';
+  const LGPD_POLICY_VERSION = '1.0';
+  const MAX_IMAGE_SIDE = 1280;
+  const JPEG_QUALITY = 0.82;
+
+  const PLAN_RULES = {
+    trial_7d: {
+      id: 'trial_7d',
+      label: 'Teste Grátis (7 Dias)',
+      durationDays: 7,
+      alertOnDay: 6,
+      summary: '7 dias grátis com aviso no 6º dia.'
+    },
+    monthly: {
+      id: 'monthly',
+      label: 'Plano Mensal',
+      durationDays: 30,
+      alertOnDay: 27,
+      summary: 'Cobrança mensal com aviso prévio.'
+    },
+    annual: {
+      id: 'annual',
+      label: 'Plano Anual',
+      durationDays: 365,
+      alertOnDay: 358,
+      summary: 'Cobrança anual com aviso prévio.'
+    }
+  };
+
+  let activeRecognition = null;
+  let voiceTranscriptBuffer = '';
+  let lastReceiptSignature = '';
+  let lastReceiptTimestamp = 0;
+  let pendingCheckoutPlanKey = null;
+
+  const defaultState = () => ({
+    transactions: [],
+    goals: [],
+    monthlyLimit: 0,
+    hideBalance: false,
+    filterStartDate: '',
+    filterEndDate: '',
+    subscription: null,
+    lgpdConsentLog: [],
+    isRecording: false
+  });
+
+  let state = loadState();
+
+  function todayISO() {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  function addDaysISO(isoDate, days) {
+    const base = new Date(`${String(isoDate || todayISO()).slice(0, 10)}T12:00:00`);
+    base.setDate(base.getDate() + (Number(days) || 0));
+    return base.toISOString().slice(0, 10);
+  }
+
+  function addMonthsISO(isoDate, months) {
+    const base = new Date(`${String(isoDate || todayISO()).slice(0, 10)}T12:00:00`);
+    const day = base.getDate();
+    base.setMonth(base.getMonth() + (Number(months) || 0));
+    if (base.getDate() < day) base.setDate(0);
+    return base.toISOString().slice(0, 10);
+  }
+
+  function formatBRL(value) {
+    return (Number(value) || 0).toLocaleString('pt-BR', {
+      style: 'currency',
+      currency: 'BRL'
+    });
+  }
+
+  function formatDateBR(isoDate) {
+    const s = String(isoDate || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return s || '-';
+    const [y, m, d] = s.split('-');
+    return `${d}/${m}/${y}`;
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function normalizePhoneBR(raw) {
+    return String(raw || '').replace(/\D/g, '');
+  }
+
+  function isValidPhoneBR(raw) {
+    const digits = normalizePhoneBR(raw);
+    return digits.length >= 10 && digits.length <= 13;
+  }
+
+  function isValidEmail(raw) {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(raw || '').trim());
+  }
+
+  function maskEmailForUI(email) {
+    const s = String(email || '').trim();
+    const [user, domain] = s.split('@');
+    if (!user || !domain) return '***';
+    return `${user.slice(0, 2)}***@${domain}`;
+  }
+
+  function maskPhoneForUI(phone) {
+    const d = normalizePhoneBR(phone);
+    if (d.length < 4) return '***';
+    return `••••${d.slice(-4)}`;
+  }
+
+  function parseCurrencyInput(raw) {
+    if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+    const cleaned = String(raw || '')
+      .replace(/R\$/gi, '')
+      .replace(/\s+/g, '')
+      .replace(/\.(?=\d{3}(?:,|$))/g, '')
+      .replace(',', '.');
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? num : null;
+  }
+
+  function sanitizeReceiptAmount(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0 || n > 10000000) return null;
+    return Number(n.toFixed(2));
+  }
+
+  function getSessionUser() {
+    try {
+      return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function setSessionUser(user) {
+    if (!user) localStorage.removeItem(SESSION_KEY);
+    else localStorage.setItem(SESSION_KEY, JSON.stringify(user));
+  }
+
+  function getUserStorageKey() {
+    const session = getSessionUser();
+    const email = session && session.email ? String(session.email).toLowerCase() : 'guest';
+    return `${STORAGE_KEY}:${email}`;
+  }
+
+  function loadState() {
+    try {
+      const session = getSessionUser();
+      const key = session && session.email ? `${STORAGE_KEY}:${session.email.toLowerCase()}` : STORAGE_KEY;
+      const raw = localStorage.getItem(key) || localStorage.getItem(STORAGE_KEY);
+      if (!raw) return defaultState();
+      return { ...defaultState(), ...JSON.parse(raw) };
+    } catch (_) {
+      return defaultState();
+    }
+  }
+
+  function saveState() {
+    try {
+      localStorage.setItem(getUserStorageKey(), JSON.stringify(state));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (err) {
+      console.warn('Falha ao salvar estado local:', err);
+    }
+  }
+
+  function notifyUser(message, duration = 3000) {
+    let toast = document.getElementById('mf-toast');
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.id = 'mf-toast';
+      toast.style.cssText =
+        'position:fixed;right:18px;bottom:18px;z-index:9999;max-width:360px;padding:11px 15px;border-radius:10px;background:#0f172a;color:#f8fafc;border:1px solid rgba(148,163,184,0.35);box-shadow:0 10px 25px rgba(0,0,0,0.45);font-size:0.86rem;font-weight:600;display:none;';
+      document.body.appendChild(toast);
+    }
+    toast.textContent = String(message || '');
+    toast.style.display = 'block';
+
+    const statusEl = document.getElementById('voice-status');
+    if (statusEl && /ouvindo|microfone|voz|áudio|audio|falha|permissão/i.test(message)) {
+      statusEl.textContent = String(message);
+    }
+
+    clearTimeout(notifyUser._timer);
+    if (duration > 0) {
+      notifyUser._timer = setTimeout(() => {
+        toast.style.display = 'none';
+      }, duration);
+    }
+  }
+
+  function getVoiceButton() {
+    return (
+      document.getElementById('start-record-btn') ||
+      document.querySelector('[data-role="voice-btn"], .voice-inline-trigger')
+    );
+  }
+
+  function resetVoicePrompt() {
+    const statusEl = document.getElementById('voice-status');
+    if (statusEl) statusEl.textContent = 'Microfone pronto.';
+  }
+
+  function computeSummary() {
+    let income = 0;
+    let expense = 0;
+    let investment = 0;
+
+    for (const tx of state.transactions || []) {
+      const amt = Number(tx.amount) || 0;
+      if (tx.type === 'income') income += amt;
+      else if (tx.type === 'investment') investment += amt;
+      else expense += amt;
+    }
+
+    const balance = income - expense - investment;
+    return { income, expense, investment, balance, referenceIncome: income };
+  }
+
+  function renderAuthVisibility() {
+    const authScreen = document.getElementById('auth-screen');
+    const appScreen = document.getElementById('app-screen');
+    const user = getSessionUser();
+
+    if (authScreen && appScreen) {
+      if (user) {
+        authScreen.style.display = 'none';
+        appScreen.style.display = 'flex';
+      } else {
+        authScreen.style.display = 'none';
+        appScreen.style.display = 'flex';
+      }
+    }
+  }
+
+  function toggleHideBalanceVisual() {
+    const btn = document.getElementById('toggle-balance-btn');
+    if (btn) btn.setAttribute('aria-pressed', state.hideBalance ? 'true' : 'false');
+  }
+
+  function ensureEditableMonthlyLimitControl() {
+    const alertCard = document.getElementById('monthly-budget-alert');
+    if (!alertCard || document.getElementById('monthly-limit-inline-wrap')) return;
+
+    const wrap = document.createElement('div');
+    wrap.id = 'monthly-limit-inline-wrap';
+    wrap.className = 'no-print';
+    wrap.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;';
+    wrap.innerHTML = `
+      <input id="monthly-limit-input" type="number" step="0.01" min="0" placeholder="Receita/limite mensal (R$)"
+        value="${state.monthlyLimit ? Number(state.monthlyLimit) : ''}"
+        style="max-width:240px;padding:7px 10px;border-radius:8px;border:1px solid rgba(148,163,184,0.3);background:rgba(2,6,23,0.55);color:#f8fafc;font-size:0.85rem;" />
+      <button type="button" id="save-monthly-limit-btn" class="btn-secondary" style="padding:7px 14px;font-size:0.84rem;">Salvar limite</button>
+    `;
+    alertCard.appendChild(wrap);
+
+    document.getElementById('save-monthly-limit-btn').addEventListener('click', () => {
+      const val = Number(document.getElementById('monthly-limit-input').value) || 0;
+      state.monthlyLimit = Math.max(0, val);
+      saveState();
+      renderDashboard();
+      notifyUser('Receita mensal atualizada.', 2500);
+    });
+  }
+
+  function normalizeGoal(goal) {
+    return {
+      id: goal.id || `goal_${Date.now()}`,
+      name: goal.name || goal.title || 'Meta',
+      targetAmount: Number(goal.targetAmount ?? goal.target ?? 0) || 0,
+      savedAmount: Number(goal.savedAmount || 0) || 0,
+      linkMode: goal.linkMode || 'manual'
+    };
+  }
+
+  function renderBalanceEvolutionChart() {
     const container = document.getElementById('balance-evolution-chart');
     if (!container) return;
 
@@ -10,19 +299,12 @@ function renderBalanceEvolutionChart() {
     let running = 0;
     for (const tx of sorted) {
       const amt = Number(tx.amount) || 0;
-      if (tx.type === 'income') {
-        running += amt;
-      } else {
-        running -= amt;
-      }
+      running += tx.type === 'income' ? amt : -amt;
       const d = String(tx.date || '').slice(5, 10);
       const label = d ? `${d.slice(3, 5)}/${d.slice(0, 2)}` : '';
       points.push({ label, value: Number(running.toFixed(2)) });
     }
-
-    if (points.length === 1) {
-      points.push({ label: 'Hoje', value: 0 });
-    }
+    if (points.length === 1) points.push({ label: 'Hoje', value: 0 });
 
     const width = 680;
     const height = 195;
@@ -33,29 +315,22 @@ function renderBalanceEvolutionChart() {
     const innerH = height - padTop - padBottom;
 
     const values = points.map((p) => p.value);
-    let minVal = Math.min(...values, 0);
+    const minVal = Math.min(...values, 0);
     let maxVal = Math.max(...values, 0);
-    if (minVal === maxVal) {
-      maxVal = minVal + 100;
-    }
+    if (minVal === maxVal) maxVal = minVal + 100;
     const range = maxVal - minVal;
 
-    const coords = points.map((p, idx) => {
-      const x = padX + (idx / Math.max(1, points.length - 1)) * innerW;
-      const y = padTop + (1 - (p.value - minVal) / range) * innerH;
-      return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), ...p };
-    });
+    const coords = points.map((p, idx) => ({
+      x: Number((padX + (idx / Math.max(1, points.length - 1)) * innerW).toFixed(1)),
+      y: Number((padTop + (1 - (p.value - minVal) / range) * innerH).toFixed(1)),
+      ...p
+    }));
 
-    const linePath = coords
-      .map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x} ${c.y}`)
-      .join(' ');
-
+    const linePath = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x} ${c.y}`).join(' ');
     const baselineY = padTop + innerH;
-    const areaPath =
-      `${linePath} L ${coords[coords.length - 1].x} ${baselineY} ` +
-      `L ${coords[0].x} ${baselineY} Z`;
-
+    const areaPath = `${linePath} L ${coords[coords.length - 1].x} ${baselineY} L ${coords[0].x} ${baselineY} Z`;
     const lastPt = coords[coords.length - 1];
+
     const maxLabel = state.hideBalance ? 'R$ ••••' : formatBRL(maxVal);
     const minLabel = state.hideBalance ? 'R$ ••••' : formatBRL(minVal);
     const lastLabel = state.hideBalance ? 'R$ ••••' : formatBRL(lastPt.value);
@@ -63,47 +338,33 @@ function renderBalanceEvolutionChart() {
     const step = Math.max(1, Math.ceil(coords.length / 6));
     const xLabelsSvg = coords
       .filter((_, idx) => idx === 0 || idx === coords.length - 1 || idx % step === 0)
-      .map(
-        (c) =>
-          `<text x="${c.x}" y="${height - 8}" text-anchor="middle" fill="#94a3b8" font-size="11">${escapeHtml(c.label)}</text>`
-      )
+      .map((c) => `<text x="${c.x}" y="${height - 8}" text-anchor="middle" fill="#94a3b8" font-size="11">${escapeHtml(c.label)}</text>`)
       .join('');
 
     const dotsSvg = coords
-      .map(
-        (c) =>
-          `<circle cx="${c.x}" cy="${c.y}" r="${c === lastPt ? 5 : 3.2}" fill="#93c5fd" stroke="#0f172a" stroke-width="1.6" />`
-      )
+      .map((c) => `<circle cx="${c.x}" cy="${c.y}" r="${c === lastPt ? 5 : 3.2}" fill="#93c5fd" stroke="#0f172a" stroke-width="1.6" />`)
       .join('');
 
     container.innerHTML = `
-      <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" preserveAspectRatio="none" style="display: block; overflow: visible;">
+      <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" preserveAspectRatio="none" style="display:block;overflow:visible;">
         <defs>
           <linearGradient id="blueAreaGrad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.72" />
-            <stop offset="45%" stop-color="#2563eb" stop-opacity="0.38" />
-            <stop offset="80%" stop-color="#1d4ed8" stop-opacity="0.16" />
             <stop offset="100%" stop-color="#0f172a" stop-opacity="0.02" />
           </linearGradient>
           <linearGradient id="blueLineGrad" x1="0" y1="0" x2="1" y2="0">
             <stop offset="0%" stop-color="#38bdf8" />
-            <stop offset="50%" stop-color="#3b82f6" />
             <stop offset="100%" stop-color="#93c5fd" />
           </linearGradient>
         </defs>
-
         <line x1="${padX}" y1="${padTop}" x2="${width - padX}" y2="${padTop}" stroke="rgba(148,163,184,0.16)" stroke-dasharray="4 4" />
         <line x1="${padX}" y1="${baselineY}" x2="${width - padX}" y2="${baselineY}" stroke="rgba(148,163,184,0.22)" />
-
         <path d="${areaPath}" fill="url(#blueAreaGrad)" />
         <path d="${linePath}" fill="none" stroke="url(#blueLineGrad)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
-
         ${dotsSvg}
-
         <text x="${padX}" y="${padTop - 6}" fill="#94a3b8" font-size="11">${escapeHtml(maxLabel)}</text>
         <text x="${padX}" y="${baselineY - 6}" fill="#94a3b8" font-size="11">${escapeHtml(minLabel)}</text>
         <text x="${width - padX}" y="${padTop - 6}" text-anchor="end" fill="#93c5fd" font-size="11" font-weight="700">Atual: ${escapeHtml(lastLabel)}</text>
-
         ${xLabelsSvg}
       </svg>
     `;
@@ -111,62 +372,47 @@ function renderBalanceEvolutionChart() {
 
   function renderDashboard() {
     const { income, expense, investment, balance, referenceIncome } = computeSummary();
-    const mask = (val) => (state.hideBalance ? 'R$ ••••' : formatBRL(val));
+    const mask = (v) => (state.hideBalance ? 'R$ ••••' : formatBRL(v));
 
-    const balanceEl = document.getElementById('balance-value');
-    const incomeEl = document.getElementById('income-value');
-    const expenseEl = document.getElementById('expense-value');
-    const investmentEl = document.getElementById('investment-value');
+    const setTxt = (id, txt) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = txt;
+    };
 
-    if (balanceEl) balanceEl.textContent = mask(balance);
-    if (incomeEl) incomeEl.textContent = mask(income);
-    if (expenseEl) expenseEl.textContent = mask(expense);
-    if (investmentEl) investmentEl.textContent = mask(investment);
+    setTxt('balance-value', mask(balance));
+    setTxt('income-value', mask(income));
+    setTxt('expense-value', mask(expense));
+    setTxt('investment-value', mask(investment));
 
-    const userLimit = Number(state.monthlyLimit) > 0 ? Number(state.monthlyLimit) : 0;
-    const referenceBase = userLimit;
-    const pct =
-      referenceBase > 0
-        ? Math.min(100, Math.max(0, Math.round((expense / referenceBase) * 100)))
-        : 0;
+    const ref = Number(state.monthlyLimit) > 0 ? Number(state.monthlyLimit) : 0;
+    const pct = ref > 0 ? Math.min(100, Math.max(0, Math.round((expense / ref) * 100))) : 0;
 
-    const limitBar = document.getElementById('monthly-consumption-bar');
-    const limitLabel = document.getElementById('monthly-consumption-label');
-    const alertMsg = document.getElementById('monthly-alert-message');
+    const bar = document.getElementById('monthly-consumption-bar');
+    if (bar) bar.style.width = `${pct}%`;
+    setTxt(
+      'monthly-consumption-label',
+      state.hideBalance ? '••% da receita' : ref > 0 ? `${pct}% de ${formatBRL(ref)}` : 'Defina sua receita mensal'
+    );
+    setTxt(
+      'monthly-alert-message',
+      state.hideBalance
+        ? 'Valores ocultos no modo privacidade.'
+        : ref <= 0
+          ? 'Informe abaixo a sua receita mensal para acompanhar o consumo.'
+          : expense > ref
+            ? `Atenção: consumo acima da sua receita (${formatBRL(ref)}).`
+            : `Receita de referência: ${formatBRL(ref)} (entradas: ${formatBRL(referenceIncome)}).`
+    );
 
-    if (limitBar) limitBar.style.width = `${pct}%`;
-    if (limitLabel) {
-      if (state.hideBalance) {
-        limitLabel.textContent = '••% da receita';
-      } else if (referenceBase > 0) {
-        limitLabel.textContent = `${pct}% de ${formatBRL(referenceBase)}`;
-      } else {
-        limitLabel.textContent = 'Defina sua receita mensal';
-      }
-    }
-    if (alertMsg) {
-      if (state.hideBalance) {
-        alertMsg.textContent = 'Valores ocultos no modo privacidade.';
-      } else if (referenceBase <= 0) {
-        alertMsg.textContent = 'Informe abaixo a sua receita mensal para acompanhar o consumo.';
-      } else if (expense > referenceBase) {
-        alertMsg.textContent = `Atenção: consumo acima da sua receita (${formatBRL(referenceBase)}).`;
-      } else {
-        alertMsg.textContent = `Receita de referência: ${formatBRL(referenceBase)} (entradas: ${formatBRL(referenceIncome)}).`;
-      }
-    }
-
-    if (typeof ensureEditableMonthlyLimitControl === 'function') {
-      ensureEditableMonthlyLimitControl();
-    }
+    ensureEditableMonthlyLimitControl();
     renderBalanceEvolutionChart();
   }
 
   function getFilteredTransactions() {
-    return state.transactions.filter((tx) => {
-      const txDate = String(tx.date || '').slice(0, 10);
-      if (state.filterStartDate && txDate < state.filterStartDate) return false;
-      if (state.filterEndDate && txDate > state.filterEndDate) return false;
+    return (state.transactions || []).filter((tx) => {
+      const d = String(tx.date || '').slice(0, 10);
+      if (state.filterStartDate && d < state.filterStartDate) return false;
+      if (state.filterEndDate && d > state.filterEndDate) return false;
       return true;
     });
   }
@@ -177,50 +423,32 @@ function renderBalanceEvolutionChart() {
 
     const filtered = getFilteredTransactions();
     if (!filtered.length) {
-      tbody.innerHTML =
-        '<tr><td colspan="6" style="color: var(--text-secondary); padding: 14px;">Nenhum lançamento encontrado no período.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="6" style="color:var(--text-secondary);padding:14px;">Nenhum lançamento encontrado no período.</td></tr>';
       return;
     }
-
-    const trashIconSvg = `
-      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <polyline points="3 6 5 6 21 6"></polyline>
-        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
-        <path d="M10 11v6"></path>
-        <path d="M14 11v6"></path>
-        <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
-      </svg>
-    `;
 
     tbody.innerHTML = filtered
       .map((tx) => {
         const isIncome = tx.type === 'income';
-        const isInvestment = tx.type === 'investment';
+        const isInv = tx.type === 'investment';
         const sign = isIncome ? '+' : '-';
-        const color = isIncome ? '#10b981' : isInvestment ? '#3b82f6' : '#ef4444';
-        const typeLabel = isIncome ? 'Entrada' : isInvestment ? 'Investimento' : 'Saída';
-        const instBadge =
-          tx.totalInstallments && tx.totalInstallments > 1
-            ? ` <span style="font-size: 0.78rem; color: var(--text-secondary);">(${tx.installmentNumber || 1}/${tx.totalInstallments}x)</span>`
+        const color = isIncome ? '#10b981' : isInv ? '#3b82f6' : '#ef4444';
+        const typeLabel = isIncome ? 'Entrada' : isInv ? 'Investimento' : 'Saída';
+        const badge =
+          tx.totalInstallments > 1
+            ? ` <span style="font-size:0.78rem;color:var(--text-secondary);">(${tx.installmentNumber || 1}/${tx.totalInstallments}x)</span>`
             : '';
         const amountText = state.hideBalance ? `${sign} R$ ••••` : `${sign} ${formatBRL(tx.amount)}`;
 
         return `
           <tr data-id="${escapeHtml(tx.id)}">
             <td>${formatDateBR(tx.date)}</td>
-            <td>${escapeHtml(tx.description)}${instBadge}</td>
+            <td>${escapeHtml(tx.description)}${badge}</td>
             <td>${escapeHtml(tx.category || 'Outros')}</td>
             <td>${typeLabel}</td>
-            <td style="color: ${color}; font-weight: 700; white-space: nowrap;">${amountText}</td>
+            <td style="color:${color};font-weight:700;white-space:nowrap;">${amountText}</td>
             <td class="no-print">
-              <button
-                type="button"
-                class="delete-tx-btn"
-                data-delete-id="${escapeHtml(tx.id)}"
-                title="Excluir lançamento"
-                aria-label="Excluir lançamento"
-                style="background: transparent; border: none; color: #94a3b8; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 5px; border-radius: 6px;"
-              >${trashIconSvg}</button>
+              <button type="button" class="delete-tx-btn" data-delete-id="${escapeHtml(tx.id)}" style="background:transparent;border:1px solid rgba(148,163,184,0.3);color:#f87171;padding:4px 9px;border-radius:6px;cursor:pointer;">Excluir</button>
             </td>
           </tr>
         `;
@@ -230,8 +458,8 @@ function renderBalanceEvolutionChart() {
     tbody.querySelectorAll('.delete-tx-btn').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const idToDelete = btn.dataset.deleteId;
-        state.transactions = state.transactions.filter((item) => item.id !== idToDelete);
+        const id = btn.dataset.deleteId;
+        state.transactions = state.transactions.filter((item) => item.id !== id);
         saveState();
         renderAll();
       });
@@ -242,98 +470,41 @@ function renderBalanceEvolutionChart() {
     const listEl = document.getElementById('installments-list');
     if (!listEl) return;
 
-    listEl.style.width = '100%';
-    listEl.style.margin = '0';
-    listEl.style.padding = '0';
-    listEl.style.display = 'block';
-    listEl.style.textAlign = 'left';
-
-    const installmentTxs = state.transactions
+    const items = (state.transactions || [])
       .filter((tx) => Number(tx.totalInstallments) > 1)
-      .sort((a, b) => {
-        const dCmp = String(a.date || '').localeCompare(String(b.date || ''));
-        if (dCmp !== 0) return dCmp;
-        return (Number(a.installmentNumber) || 1) - (Number(b.installmentNumber) || 1);
-      });
+      .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
 
-    if (!installmentTxs.length) {
-      listEl.innerHTML =
-        '<p style="color: var(--text-secondary); font-size: 0.9rem; margin: 0;">Nenhuma compra parcelada cadastrada.</p>';
+    if (!items.length) {
+      listEl.innerHTML = '<p style="color:var(--text-secondary);font-size:0.9rem;margin:0;">Nenhuma compra parcelada cadastrada.</p>';
       return;
     }
 
-    const totalRemaining = installmentTxs
-      .filter((tx) => !tx.isPaid)
-      .reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0);
-    const paidCount = installmentTxs.filter((tx) => Boolean(tx.isPaid)).length;
-    const totalCount = installmentTxs.length;
-
-    const summaryHtml = `
-      <div style="display: flex; justify-content: flex-start; align-items: center; flex-wrap: wrap; gap: 16px; width: 100%; margin-bottom: 10px; font-size: 0.85rem; color: var(--text-secondary);">
-        <span>${paidCount}/${totalCount} parcelas pagas</span>
-        <span>Restante: <strong style="color: #f8fafc;">${state.hideBalance ? 'R$ ••••' : formatBRL(totalRemaining)}</strong></span>
-      </div>
-    `;
-
-    const rowsHtml = installmentTxs
+    listEl.innerHTML = items
       .map((tx) => {
-        const num = Number(tx.installmentNumber) || 1;
-        const total = Number(tx.totalInstallments) || 2;
         const paid = Boolean(tx.isPaid);
-        const amountText = state.hideBalance ? 'R$ ••••' : formatBRL(tx.amount);
-
+        const amt = state.hideBalance ? 'R$ ••••' : formatBRL(tx.amount);
         return `
-          <tr data-tx-id="${escapeHtml(tx.id)}" style="border-bottom: 1px solid rgba(148,163,184,0.14);">
-            <td style="padding: 9px 10px 9px 0; text-align: left; white-space: nowrap;">${formatDateBR(tx.date)}</td>
-            <td style="padding: 9px 10px; text-align: left;">
+          <div class="card" style="margin:0;padding:14px;">
+            <div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:6px;">
               <strong>${escapeHtml(tx.description)}</strong>
-              <span style="font-size: 0.78rem; color: var(--text-secondary); margin-left: 4px;">${num}/${total}x</span>
-            </td>
-            <td style="padding: 9px 10px; text-align: left; white-space: nowrap; font-weight: 700;">${amountText}</td>
-            <td style="padding: 9px 10px; text-align: left; white-space: nowrap;">
-              <span style="font-size: 0.78rem; padding: 3px 8px; border-radius: 999px; background: ${paid ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.16)'}; color: ${paid ? '#34d399' : '#fbbf24'};">
-                ${paid ? 'Paga' : 'Pendente'}
-              </span>
-            </td>
-            <td class="no-print" style="padding: 9px 0 9px 10px; text-align: left; white-space: nowrap;">
-              <button
-                type="button"
-                class="toggle-installment-btn"
-                data-tx-id="${escapeHtml(tx.id)}"
-                style="padding: 5px 12px; border-radius: 7px; border: 1px solid ${paid ? 'rgba(148,163,184,0.35)' : '#10b981'}; background: ${paid ? 'transparent' : '#10b981'}; color: ${paid ? '#e2e8f0' : '#052e16'}; font-size: 0.8rem; font-weight: 700; cursor: pointer;"
-              >
-                ${paid ? 'Desfazer' : 'Pagar'}
-              </button>
-            </td>
-          </tr>
+              <span style="color:${paid ? '#34d399' : '#fbbf24'};font-size:0.82rem;">${paid ? 'Paga' : 'Pendente'}</span>
+            </div>
+            <div style="font-size:0.85rem;color:var(--text-secondary);margin-bottom:10px;">
+              Parcela ${tx.installmentNumber || 1}/${tx.totalInstallments} • Venc.: ${formatDateBR(tx.date)} • <strong>${amt}</strong>
+            </div>
+            <button type="button" class="toggle-installment-btn btn-secondary" data-tx-id="${escapeHtml(tx.id)}">
+              ${paid ? 'Desfazer' : 'Pagar 1 Parcela'}
+            </button>
+          </div>
         `;
       })
       .join('');
 
-    listEl.innerHTML = `
-      ${summaryHtml}
-      <div style="width: 100%; overflow-x: auto;">
-        <table style="width: 100%; border-collapse: collapse; font-size: 0.88rem; table-layout: auto; text-align: left;">
-          <thead>
-            <tr style="text-align: left; color: var(--text-secondary); border-bottom: 1px solid rgba(148,163,184,0.24);">
-              <th style="padding: 8px 10px 8px 0; text-align: left; white-space: nowrap;">Vencimento</th>
-              <th style="padding: 8px 10px; text-align: left;">Compra / Parcela</th>
-              <th style="padding: 8px 10px; text-align: left; white-space: nowrap;">Valor</th>
-              <th style="padding: 8px 10px; text-align: left; white-space: nowrap;">Status</th>
-              <th class="no-print" style="padding: 8px 0 8px 10px; text-align: left; white-space: nowrap;">Ação</th>
-            </tr>
-          </thead>
-          <tbody>${rowsHtml}</tbody>
-        </table>
-      </div>
-    `;
-
     listEl.querySelectorAll('.toggle-installment-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const txId = btn.dataset.txId;
-        const targetTx = state.transactions.find((t) => t.id === txId);
-        if (targetTx) {
-          targetTx.isPaid = !targetTx.isPaid;
+        const tx = state.transactions.find((t) => t.id === btn.dataset.txId);
+        if (tx) {
+          tx.isPaid = !tx.isPaid;
           saveState();
           renderInstallments();
         }
@@ -341,445 +512,76 @@ function renderBalanceEvolutionChart() {
     });
   }
 
-  function ensureVoiceWaveStyles() {
-    if (document.getElementById('voice-wave-style')) return;
-    const style = document.createElement('style');
-    style.id = 'voice-wave-style';
-    style.textContent = `
-      @keyframes mfWaveBounce {
-        0%, 100% { transform: scaleY(0.35); opacity: 0.55; }
-        50% { transform: scaleY(1); opacity: 1; }
-      }
-      .voice-wave.active span,
-      .voice-wave.is-recording span,
-      .voice-wave.listening span,
-      #voice-wave.active span {
-        animation: mfWaveBounce 0.75s ease-in-out infinite;
-      }
-    `;
-    document.head.appendChild(style);
-  }
+  function renderGoals() {
+    const listEl = document.getElementById('goals-list');
+    if (!listEl) return;
 
-  function setVoiceRecordingUI(isRecording) {
-    state.isRecording = Boolean(isRecording);
-    ensureVoiceWaveStyles();
-
-    const btn = typeof getVoiceButton === 'function' ? getVoiceButton() : null;
-    const waveContainer =
-      document.getElementById('voice-wave') ||
-      document.querySelector('.voice-wave, [data-role="voice-wave"]');
-
-    if (btn) {
-      btn.classList.toggle('is-recording', state.isRecording);
-      btn.classList.toggle('recording', state.isRecording);
-      btn.classList.toggle('listening', state.isRecording);
-      btn.setAttribute('aria-pressed', state.isRecording ? 'true' : 'false');
-      btn.style.transform = '';
-      btn.disabled = false;
-    }
-
-    if (waveContainer) {
-      waveContainer.classList.toggle('active', state.isRecording);
-      waveContainer.classList.toggle('is-recording', state.isRecording);
-      waveContainer.classList.toggle('listening', state.isRecording);
-    }
-  }
-
-  function normalizeVoiceNumberWords(raw) {
-    let txt = String(raw || '').toLowerCase();
-
-    const units = {
-      zero: 0, um: 1, uma: 1, dois: 2, duas: 2, três: 3, tres: 3,
-      quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9,
-      dez: 10, onze: 11, doze: 12, treze: 13, quatorze: 14, catorze: 14,
-      quinze: 15, dezesseis: 16, dezessete: 17, dezoito: 18, dezenove: 19
-    };
-    const tens = {
-      vinte: 20, trinta: 30, quarenta: 40, cinquenta: 50,
-      sessenta: 60, setenta: 70, oitenta: 80, noventa: 90
-    };
-    const hundreds = {
-      cem: 100, cento: 100, duzentos: 200, duzentas: 200,
-      trezentos: 300, trezentas: 300, quatrocentos: 400, quatrocentas: 400,
-      quinhentos: 500, quinhentas: 500, seiscentos: 600, seiscentas: 600,
-      setecentos: 700, setecentas: 700, oitocentos: 800, oitocentas: 800,
-      novecentos: 900, novecentas: 900
-    };
-
-    txt = txt
-      .replace(/\brs\b|\breais?\b|\b real\b/gi, ' ')
-      .replace(/\bcentavos?\b/gi, ' ')
-      .replace(/\bvírgula\b|\bvirgula\b/gi, ',')
-      .replace(/\be\s+meio\b/gi, ',50')
-      .replace(/\bmeia\b/gi, ',50');
-
-    txt = txt.replace(
-      /\b(?:(um|uma|dois|duas|três|tres|quatro|cinco|seis|sete|oito|nove|\d+)\s+)?mil\b/gi,
-      (_, mult) => {
-        const m = mult ? (units[mult.toLowerCase()] ?? parseInt(mult, 10)) : 1;
-        return String((Number.isFinite(m) ? m : 1) * 1000);
-      }
-    );
-
-    const wordTokens = Object.keys({ ...hundreds, ...tens, ...units }).join('|');
-    const comboRegex = new RegExp(`\\b(?:${wordTokens})(?:\\s+(?:e\\s+)?(?:${wordTokens}))*\\b`, 'gi');
-    txt = txt.replace(comboRegex, (match) => {
-      const parts = match
-        .toLowerCase()
-        .split(/\s+/)
-        .filter((p) => p && p !== 'e');
-      let total = 0;
-      let hasAny = false;
-      for (const p of parts) {
-        if (hundreds[p] !== undefined) {
-          total += hundreds[p];
-          hasAny = true;
-        } else if (tens[p] !== undefined) {
-          total += tens[p];
-          hasAny = true;
-        } else if (units[p] !== undefined) {
-          total += units[p];
-          hasAny = true;
-        }
-      }
-      return hasAny ? String(total) : match;
-    });
-
-    return txt;
-  }
-
-  function parseVoiceTransaction(rawTranscript) {
-    const original = String(rawTranscript || '').trim();
-    if (!original) return null;
-
-    const normalized = normalizeVoiceNumberWords(original);
-
-    let type = 'expense';
-    if (/\b(recebi|salário|salario|entrada|ganhei|freela|pix\s+recebido|venda)\b/i.test(normalized)) {
-      type = 'income';
-    } else if (/\b(investi|investimento|tesouro|cdb|ação|acao|ações|acoes|fii|cripto)\b/i.test(normalized)) {
-      type = 'investment';
-    }
-
-    const totalInstallments = typeof detectInstallmentsFromText === 'function'
-      ? detectInstallmentsFromText(normalized)
-      : 1;
-
-    const withoutInstallments = normalized.replace(
-      /\b(?:em|de|parcelado\s+em|até)?\s*\d{1,2}\s*(?:x|vezes|parcelas?)\b/gi,
-      ' '
-    );
-
-    const moneyMatches = [
-      ...withoutInstallments.matchAll(
-        /(?:r\$\s*)?(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/gi
-      )
-    ];
-
-    let amount = 0;
-    for (const m of moneyMatches) {
-      const candidate = sanitizeReceiptAmount(parseCurrencyInput(m[1]));
-      if (candidate !== null && candidate > amount) {
-        amount = candidate;
-      }
-    }
-
-    if (!amount || amount <= 0) return null;
-
-    let category = 'Outros';
-    if (/\b(mercado|supermercado|feira|padaria|açougue|acougue|hortifruti)\b/i.test(normalized)) {
-      category = 'Alimentação';
-    } else if (/\b(uber|99|gasolina|combustível|combustivel|ônibus|onibus|metrô|metro|estacionamento)\b/i.test(normalized)) {
-      category = 'Transporte';
-    } else if (/\b(aluguel|condomínio|condominio|luz|energia|água|agua|internet|gás|gas)\b/i.test(normalized)) {
-      category = 'Moradia';
-    } else if (/\b(farmácia|farmacia|médico|medico|consulta|exame|remédio|remedio)\b/i.test(normalized)) {
-      category = 'Saúde';
-    } else if (type === 'income') {
-      category = 'Receita';
-    } else if (type === 'investment') {
-      category = 'Investimentos';
-    }
-
-    const description = original
-      .replace(/\b(gastei|paguei|comprei|recebi|ganhei|investi|no\s+crédito|no\s+debito|no\s+débito|no\s+pix|em\s+\d+\s*(?:x|vezes|parcelas?))\b/gi, ' ')
-      .replace(/\b(?:r\$\s*)?\d+(?:[.,]\d{1,2})?\b/gi, ' ')
-      .replace(/\s+/g, ' ')
-      .trim() || (type === 'income' ? 'Entrada por Voz' : 'Lançamento por Voz');
-
-    return {
-      description: description.slice(0, 60),
-      amount,
-      type,
-      category,
-      totalInstallments
-    };
-  }
-
-  function submitVoiceTransactionAuto(parsed) {
-    if (!parsed || !parsed.amount || parsed.amount <= 0 || typeof addTransaction !== 'function') {
-      return false;
-    }
-
-    const descInput = document.getElementById('description');
-    const amtInput = document.getElementById('amount');
-    const typeInput = document.getElementById('type');
-    const catInput = document.getElementById('category');
-    const instInput = document.getElementById('installments');
-
-    if (descInput) descInput.value = parsed.description;
-    if (amtInput) amtInput.value = parsed.amount.toFixed(2);
-    if (typeInput) typeInput.value = parsed.type;
-    if (catInput) catInput.value = parsed.category;
-    if (instInput) instInput.value = String(parsed.totalInstallments);
-
-    const created = addTransaction({
-      description: parsed.description,
-      amount: parsed.amount,
-      type: parsed.type,
-      category: parsed.category,
-      date: todayISO(),
-      totalInstallments: parsed.totalInstallments,
-      isPaid: true
-    });
-
-    if (descInput) descInput.value = '';
-    if (amtInput) amtInput.value = '';
-    if (instInput) instInput.value = '1';
-
-    return Array.isArray(created) && created.length > 0;
-  }
-
-  function showVoiceResultPreview(transcript, parsed) {
-    const resultBox = document.getElementById('voice-result');
-    if (!resultBox) return;
-    resultBox.style.display = 'block';
-    if (parsed) {
-      resultBox.textContent =
-        `"${transcript}" → ${parsed.description} (${formatBRL(parsed.amount)}${parsed.totalInstallments > 1 ? ` em ${parsed.totalInstallments}x` : ''})`;
-    } else {
-      resultBox.textContent = `"${transcript}"`;
-    }
-  }
-
-  function stopVoiceRecognition(reason = 'done') {
-    if (activeRecognition) {
-      try {
-        activeRecognition.onresult = null;
-        activeRecognition.onerror = null;
-        activeRecognition.onend = null;
-        activeRecognition.stop();
-      } catch (_) {}
-      activeRecognition = null;
-    }
-    setVoiceRecordingUI(false);
-    if (reason === 'cancel' && typeof resetVoicePrompt === 'function') {
-      resetVoicePrompt();
-    }
-  }
-
-  function startVoiceRecognition() {
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      setVoiceRecordingUI(false);
-      notifyUser('Reconhecimento de voz não suportado neste navegador.', 4000);
+    const { balance, referenceIncome } = computeSummary();
+    if (!Array.isArray(state.goals) || !state.goals.length) {
+      listEl.innerHTML = '<p style="color:var(--text-secondary);font-size:0.9rem;">Nenhuma meta cadastrada ainda.</p>';
       return;
     }
 
-    if (state.isRecording || activeRecognition) {
-      stopVoiceRecognition('done');
-      return;
-    }
-
-    voiceTranscriptBuffer = '';
-    let autoSubmitted = false;
-
-    const rec = new SpeechRec();
-    rec.lang = 'pt-BR';
-    rec.interimResults = true;
-    rec.continuous = false;
-    rec.maxAlternatives = 1;
-    activeRecognition = rec;
-
-    setVoiceRecordingUI(true);
-    notifyUser('Ouvindo... fale valor, descrição e parcelas.', 0);
-
-    rec.onresult = (event) => {
-      let interim = '';
-      let finalText = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const res = event.results[i];
-        const txt = (res && res[0] && res[0].transcript) || '';
-        if (res.isFinal) {
-          finalText += txt;
-        } else {
-          interim += txt;
-        }
-      }
-      const combined = (finalText || interim).trim();
-      if (combined) {
-        voiceTranscriptBuffer = combined;
-        showVoiceResultPreview(combined, parseVoiceTransaction(combined));
-      }
-    };
-
-    rec.onerror = (event) => {
-      const code = (event && event.error) || 'unknown';
-      stopVoiceRecognition('error');
-      if (code === 'not-allowed' || code === 'service-not-allowed') {
-        notifyUser('Permissão do microfone bloqueada no navegador.', 4500);
-      } else if (code === 'no-speech') {
-        notifyUser('Nenhuma fala detectada. Tente novamente.', 3500);
-      } else if (code === 'network') {
-        notifyUser('Falha de rede no reconhecimento de voz.', 3500);
-      } else {
-        notifyUser('Não foi possível capturar o áudio. Tente de novo.', 3500);
-      }
-    };
-
-    rec.onend = () => {
-      const spoken = String(voiceTranscriptBuffer || '').trim();
-      voiceTranscriptBuffer = '';
-      stopVoiceRecognition('done');
-
-      if (!spoken || autoSubmitted) {
-        if (typeof resetVoicePrompt === 'function') resetVoicePrompt();
-        return;
-      }
-
-      const parsed = parseVoiceTransaction(spoken);
-      if (!parsed || parsed.amount <= 0) {
-        notifyUser(`Ouvi "${spoken}", mas não identifiquei o valor.`, 4000);
-        return;
-      }
-
-      autoSubmitted = true;
-      const saved = submitVoiceTransactionAuto(parsed);
-      if (saved) {
-        notifyUser(`Enviado por voz: ${parsed.description} (${formatBRL(parsed.amount)}).`, 3500);
-      } else {
-        notifyUser('Lançamento já registrado.', 2500);
-      }
-    };
-
-    try {
-      rec.start();
-    } catch (err) {
-      console.error('Erro ao iniciar reconhecimento de voz:', err);
-      stopVoiceRecognition('error');
-      notifyUser('Erro ao destravar o microfone. Recarregue se persistir.', 4000);
-    }
-  }
-
-  function initVoiceInput() {
-    setVoiceRecordingUI(false);
-
-    const voiceBtn = typeof getVoiceButton === 'function' ? getVoiceButton() : null;
-    if (voiceBtn && !voiceBtn.dataset.voiceBound) {
-      voiceBtn.dataset.voiceBound = '1';
-      voiceBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        if (state.isRecording) {
-          stopVoiceRecognition('done');
-        } else {
-          startVoiceRecognition();
-        }
-      });
-    }
-
-    document.querySelectorAll('button').forEach((btn) => {
-      if (btn.dataset.voiceBound === '1') return;
-      const label = `${btn.id || ''} ${btn.getAttribute('aria-label') || ''} ${btn.textContent || ''}`.toLowerCase();
-      if (/\b(microfone|falar|áudio|audio|voz)\b/.test(label)) {
-        btn.dataset.voiceBound = '1';
-        btn.addEventListener('click', (e) => {
-          e.preventDefault();
-          if (state.isRecording) {
-            stopVoiceRecognition('done');
-          } else {
-            startVoiceRecognition();
-          }
-        });
-      }
-    });
-  }// --- PLANOS, ASSINATURAS, CHECKOUT (CARTÃO / PIX) E LGPD ---
-  const _PLAN_RULES =
-    typeof PLAN_RULES === 'object' && PLAN_RULES
-      ? PLAN_RULES
-      : {
-          trial_7d: {
-            id: 'trial_7d',
-            label: 'Teste Grátis (7 Dias)',
-            durationDays: 7,
-            alertOnDay: 6,
-            summary: '7 dias grátis com aviso no 6º dia.'
-          },
-          monthly: {
-            id: 'monthly',
-            label: 'Plano Mensal',
-            durationDays: 30,
-            alertOnDay: 27,
-            summary: 'Cobrança mensal com aviso prévio.'
-          },
-          annual: {
-            id: 'annual',
-            label: 'Plano Anual',
-            durationDays: 365,
-            alertOnDay: 358,
-            summary: 'Cobrança anual com aviso prévio.'
-          }
-        };
-
-  const _LGPD_VERSION = typeof LGPD_POLICY_VERSION === 'string' ? LGPD_POLICY_VERSION : '1.0';
-  const _SUB_ENDPOINT =
-    typeof SUBSCRIPTION_ENDPOINT === 'string' ? SUBSCRIPTION_ENDPOINT : '/api/subscriptions/checkout';
-  const _LGPD_ENDPOINT =
-    typeof LGPD_OPT_OUT_ENDPOINT === 'string' ? LGPD_OPT_OUT_ENDPOINT : '/api/lgpd/opt-out';
-  const _MAX_SIDE = typeof MAX_IMAGE_SIDE === 'number' ? MAX_IMAGE_SIDE : 1280;
-  const _JPEG_QUALITY = typeof JPEG_QUALITY === 'number' ? JPEG_QUALITY : 0.82;
-
-  function resolvePlanKey(rawKey) {
+    listEl.innerHTML = state.goals
+      .map((raw) => {
+        const g = normalizeGoal(raw);
+        const target = Math.max(1, g.targetAmount);
+        const current = g.linkMode === 'balance' ? Math.max(0, balance) : g.linkMode === 'income' ? Math.max(0, referenceIncome) : g.savedAmount;
+        const pct = Math.min(100, Math.max(0, Math.round((current / target) * 100)));
+        return `
+          <div class="card goal-card" style="margin:0;padding:14px 16px;">
+            <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+              <strong>${escapeHtml(g.name)}</strong>
+              <span style="font-size:0.85rem;color:var(--text-secondary);">${pct}%</span>
+            </div>
+            <div style="font-size:0.85rem;color:var(--text-secondary);margin-bottom:8px;">
+              ${state.hideBalance ? 'R$ ••••' : formatBRL(current)} de ${state.hideBalance ? 'R$ ••••' : formatBRL(target)}
+            </div>
+            <div style="width:100%;height:8px;background:rgba(255,255,255,0.08);border-radius:999px;overflow:hidden;">
+              <div style="width:${pct}%;height:100%;background:#3b82f6;"></div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }function resolvePlanKey(rawKey) {
     const k = String(rawKey || '').trim().toLowerCase();
-    if (!k) return null;
-    if (_PLAN_RULES[k]) return k;
+    if (!k) return 'monthly';
+    if (PLAN_RULES[k]) return k;
     if (k.includes('trial') || k.includes('teste') || k.includes('7')) return 'trial_7d';
     if (k.includes('month') || k.includes('mensal')) return 'monthly';
     if (k.includes('year') || k.includes('annual') || k.includes('anual')) return 'annual';
-    return null;
+    return 'monthly';
+  }
+
+  function getSelectedHtmlPlanKey() {
+    const checked = document.querySelector('input[name="plan"]:checked');
+    return resolvePlanKey(checked ? checked.value : pendingCheckoutPlanKey || 'trial_7d');
   }
 
   function recordLgpdConsent({ action, channel, email, phone, planId, notes }) {
     if (!Array.isArray(state.lgpdConsentLog)) state.lgpdConsentLog = [];
-    const entry = {
+    state.lgpdConsentLog.unshift({
       id: `lgpd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       action: action || 'consent_granted',
-      legalBasis: 'consent_and_contract_execution_lgpd',
-      purpose: 'expiration_and_renewal_notifications_whatsapp_email',
-      policyVersion: _LGPD_VERSION,
+      policyVersion: LGPD_POLICY_VERSION,
       planId: planId || null,
       channel: channel || 'whatsapp_email',
-      maskedEmail: email && typeof maskEmailForUI === 'function' ? maskEmailForUI(email) : null,
-      maskedPhone: phone && typeof maskPhoneForUI === 'function' ? maskPhoneForUI(phone) : null,
+      maskedEmail: email ? maskEmailForUI(email) : null,
+      maskedPhone: phone ? maskPhoneForUI(phone) : null,
       notes: notes || '',
       timestamp: new Date().toISOString()
-    };
-    state.lgpdConsentLog.unshift(entry);
-    if (state.lgpdConsentLog.length > 50) {
-      state.lgpdConsentLog = state.lgpdConsentLog.slice(0, 50);
-    }
-    return entry;
+    });
+    state.lgpdConsentLog = state.lgpdConsentLog.slice(0, 50);
   }
 
   function buildSubscriptionRecord({ planKey, email, phone, paymentMethod, consentAccepted }) {
-    const rule = _PLAN_RULES[planKey] || _PLAN_RULES.monthly;
+    const rule = PLAN_RULES[planKey] || PLAN_RULES.monthly;
     const startDate = todayISO();
     const expirationDate = addDaysISO(startDate, rule.durationDays);
     const alertDate = addDaysISO(startDate, rule.alertOnDay);
     const cleanEmail = String(email || '').trim().toLowerCase();
-    const cleanPhone =
-      typeof normalizePhoneBR === 'function'
-        ? normalizePhoneBR(phone)
-        : String(phone || '').replace(/\D/g, '');
+    const cleanPhone = normalizePhoneBR(phone);
     const method = paymentMethod === 'pix' ? 'pix' : 'card';
 
     return {
@@ -792,10 +594,7 @@ function renderBalanceEvolutionChart() {
       alertDate,
       expirationDate,
       alertRuleSummary: rule.summary,
-      contact: {
-        email: cleanEmail,
-        whatsapp: cleanPhone
-      },
+      contact: { email: cleanEmail, whatsapp: cleanPhone },
       notifications: {
         whatsappEnabled: Boolean(consentAccepted && cleanPhone),
         emailEnabled: Boolean(consentAccepted && cleanEmail),
@@ -804,562 +603,227 @@ function renderBalanceEvolutionChart() {
       lgpd: {
         consentGiven: Boolean(consentAccepted),
         consentTimestamp: new Date().toISOString(),
-        policyVersion: _LGPD_VERSION,
-        purpose: 'Notificação prévia de vencimento e renovação do plano via WhatsApp e e-mail',
-        retentionNote: 'Dados mantidos enquanto a assinatura estiver ativa ou até solicitação de revogação/exclusão.'
+        policyVersion: LGPD_POLICY_VERSION
       }
     };
   }
 
-  async function syncSubscriptionWithBackend(subscriptionRecord) {
-    const isTrial = subscriptionRecord.planId === 'trial_7d';
-    const payload = {
-      subscriptionId: subscriptionRecord.subscriptionId,
-      planId: subscriptionRecord.planId,
-      planName: subscriptionRecord.planLabel,
-      mode: isTrial ? 'trial' : 'upgrade',
-      isTrial,
-      paymentMethod: subscriptionRecord.paymentMethod,
-      startDate: subscriptionRecord.startDate,
-      alertDate: subscriptionRecord.alertDate,
-      expirationDate: subscriptionRecord.expirationDate,
-      email: subscriptionRecord.contact.email,
-      phone: subscriptionRecord.contact.whatsapp,
-      whatsapp: subscriptionRecord.contact.whatsapp,
-      whatsappConsent: Boolean(subscriptionRecord.lgpd && subscriptionRecord.lgpd.consentGiven),
-      contact: {
-        email: subscriptionRecord.contact.email,
-        whatsapp: subscriptionRecord.contact.whatsapp
-      },
-      notifications: subscriptionRecord.notifications,
-      lgpd: subscriptionRecord.lgpd
-    };
-
+  async function syncSubscriptionWithBackend(record) {
+    const isTrial = record.planId === 'trial_7d';
     try {
-      const res = await fetch(_SUB_ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (!res.ok) {
-        return { synced: false, reason: `HTTP_${res.status}` };
-      }
-      return { synced: true };
-    } catch (_) {
-      return { synced: false, reason: 'OFFLINE_OR_ENDPOINT_PENDING' };
-    }
-  }
-
-  async function revokeLgpdNotificationConsent() {
-    if (!state.subscription) {
-      notifyUser('Nenhuma assinatura ativa para revogar alertas.', 3000);
-      return;
-    }
-
-    const current = state.subscription;
-    current.notifications = {
-      whatsappEnabled: false,
-      emailEnabled: false,
-      optedOut: true,
-      optedOutAt: new Date().toISOString()
-    };
-    if (current.lgpd) current.lgpd.consentRevokedAt = new Date().toISOString();
-
-    recordLgpdConsent({
-      action: 'consent_revoked_opt_out',
-      channel: 'whatsapp_email',
-      email: current.contact && current.contact.email,
-      phone: current.contact && current.contact.whatsapp,
-      planId: current.planId,
-      notes: 'Titular revogou consentimento para avisos de vencimento.'
-    });
-
-    saveState();
-
-    try {
-      await fetch(_LGPD_ENDPOINT, {
+      const res = await fetch(SUBSCRIPTION_ENDPOINT, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          subscriptionId: current.subscriptionId,
-          optedOutAt: current.notifications.optedOutAt,
-          policyVersion: _LGPD_VERSION
+          subscriptionId: record.subscriptionId,
+          planId: record.planId,
+          planName: record.planLabel,
+          mode: isTrial ? 'trial' : 'upgrade',
+          isTrial,
+          paymentMethod: record.paymentMethod,
+          startDate: record.startDate,
+          alertDate: record.alertDate,
+          expirationDate: record.expirationDate,
+          email: record.contact.email,
+          phone: record.contact.whatsapp,
+          whatsapp: record.contact.whatsapp,
+          whatsappConsent: Boolean(record.lgpd && record.lgpd.consentGiven),
+          lgpd: record.lgpd
         })
       });
-    } catch (_) {}
-
-    renderSubscriptionsSection();
-    notifyUser('Alertas desativados conforme LGPD.', 3000);
-  }
-
-  function clearLocalSubscriptionAndLogs() {
-    const prevPlan = state.subscription ? state.subscription.planId : null;
-    state.subscription = null;
-    state.lgpdConsentLog = [];
-    saveState();
-
-    recordLgpdConsent({
-      action: 'local_data_erased',
-      planId: prevPlan,
-      notes: 'Dados locais da assinatura removidos pelo usuário.'
-    });
-    saveState();
-    renderSubscriptionsSection();
-    notifyUser('Dados locais removidos.', 2500);
-  }
-
-  function updatePaymentMethodUI(method) {
-    const cleanMethod = method === 'pix' ? 'pix' : 'card';
-    const methodInput = document.getElementById('checkout-payment-method');
-    if (methodInput) methodInput.value = cleanMethod;
-
-    const cardBox = document.getElementById('checkout-card-fields');
-    const pixBox = document.getElementById('checkout-pix-info');
-    if (cardBox) cardBox.style.display = cleanMethod === 'card' ? 'grid' : 'none';
-    if (pixBox) pixBox.style.display = cleanMethod === 'pix' ? 'block' : 'none';
-
-    document.querySelectorAll('[data-payment-method]').forEach((btn) => {
-      const active = btn.dataset.paymentMethod === cleanMethod;
-      btn.style.borderColor = active ? '#fbbf24' : 'rgba(148,163,184,0.3)';
-      btn.style.background = active ? 'rgba(245,158,11,0.16)' : 'rgba(2,6,23,0.45)';
-      btn.style.color = active ? '#fde68a' : '#cbd5e1';
-    });
-  }
-
-  function openPlanCheckout(rawPlanKey) {
-    const planKey = resolvePlanKey(rawPlanKey) || 'monthly';
-    if (typeof pendingCheckoutPlanKey !== 'undefined') pendingCheckoutPlanKey = planKey;
-    const rule = _PLAN_RULES[planKey];
-
-    const modalOrBox = document.getElementById('plan-checkout-modal') || document.getElementById('plan-checkout-panel');
-    if (modalOrBox) {
-      modalOrBox.style.display = 'flex';
-      modalOrBox.classList.remove('hidden');
+      return { synced: res.ok };
+    } catch (_) {
+      return { synced: false };
     }
+  }
 
-    const titleEl = document.getElementById('checkout-selected-plan-title');
-    const ruleEl = document.getElementById('checkout-selected-plan-rule');
-    const planInput = document.getElementById('checkout-plan-input');
-
-    if (titleEl) titleEl.textContent = rule.label;
-    if (ruleEl) ruleEl.textContent = rule.summary;
-    if (planInput) planInput.value = planKey;
-
-    updatePaymentMethodUI('card');
-
-    const phoneInput =
-      document.getElementById('checkout-phone') ||
-      document.getElementById('checkout-whatsapp') ||
-      document.querySelector('[data-checkout="phone"]');
-    const emailInput =
-      document.getElementById('checkout-email') ||
-      document.querySelector('[data-checkout="email"]');
-    const consentInput =
-      document.getElementById('checkout-lgpd-consent') ||
-      document.querySelector('[data-checkout="lgpd"]');
-
-    if (state.subscription && state.subscription.contact) {
-      if (phoneInput && !phoneInput.value) {
-        phoneInput.value = state.subscription.contact.whatsapp || '';
-      }
-      if (emailInput && !emailInput.value) {
-        emailInput.value = state.subscription.contact.email || '';
+  function renderSubscriptionsSection() {
+    const banner = document.getElementById('trial-status-text');
+    const sub = state.subscription;
+    if (banner) {
+      if (!sub) {
+        banner.textContent = 'Teste grátis de 7 dias disponível para ativação.';
+      } else if (sub.notifications && sub.notifications.optedOut) {
+        banner.textContent = `${sub.planLabel} — avisos LGPD revogados.`;
+      } else {
+        banner.textContent = `${sub.planLabel} ativo • Vencimento em ${formatDateBR(sub.expirationDate)} • Alerta em ${formatDateBR(sub.alertDate)}.`;
       }
     }
-    if (consentInput) {
-      consentInput.checked = false;
+
+    const plansSection = document.getElementById('plans-section');
+    if (!plansSection) return;
+
+    let statusCard = document.getElementById('subscription-status-card');
+    if (!statusCard) {
+      statusCard = document.createElement('div');
+      statusCard.id = 'subscription-status-card';
+      statusCard.style.marginTop = '14px';
+      plansSection.querySelector('.card')?.appendChild(statusCard);
     }
 
-    if (phoneInput) {
-      phoneInput.focus();
+    if (!sub) {
+      statusCard.innerHTML = '<div style="font-size:0.78rem;color:var(--text-secondary);">LGPD: dados protegidos e usados apenas para avisos de vencimento.</div>';
+      return;
     }
+
+    const optedOut = Boolean(sub.notifications && sub.notifications.optedOut);
+    statusCard.innerHTML = `
+      <div style="border:1px solid rgba(148,163,184,0.2);border-radius:10px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:0.8rem;">
+        <span><strong>${escapeHtml(sub.planLabel)}</strong> (${sub.paymentMethod === 'pix' ? 'Pix' : 'Cartão'}) • ${maskPhoneForUI(sub.contact?.whatsapp)} / ${maskEmailForUI(sub.contact?.email)}</span>
+        <div style="display:flex;gap:10px;">
+          ${!optedOut ? '<button type="button" id="revoke-lgpd-consent-btn" style="background:transparent;border:none;color:#fbbf24;text-decoration:underline;cursor:pointer;">Revogar avisos</button>' : ''}
+          <button type="button" id="erase-local-sub-btn" style="background:transparent;border:none;color:#f87171;text-decoration:underline;cursor:pointer;">Apagar dados</button>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('revoke-lgpd-consent-btn')?.addEventListener('click', async () => {
+      sub.notifications = { whatsappEnabled: false, emailEnabled: false, optedOut: true, optedOutAt: new Date().toISOString() };
+      recordLgpdConsent({ action: 'consent_revoked_opt_out', email: sub.contact?.email, phone: sub.contact?.whatsapp, planId: sub.planId });
+      saveState();
+      try {
+        await fetch(LGPD_OPT_OUT_ENDPOINT, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ subscriptionId: sub.subscriptionId, policyVersion: LGPD_POLICY_VERSION })
+        });
+      } catch (_) {}
+      renderSubscriptionsSection();
+      notifyUser('Alertas desativados conforme LGPD.', 3000);
+    });
+
+    document.getElementById('erase-local-sub-btn')?.addEventListener('click', () => {
+      state.subscription = null;
+      state.lgpdConsentLog = [];
+      saveState();
+      renderSubscriptionsSection();
+      notifyUser('Dados locais da assinatura removidos.', 2500);
+    });
   }
 
-  function closePlanCheckout() {
-    if (typeof pendingCheckoutPlanKey !== 'undefined') pendingCheckoutPlanKey = null;
-    const modalOrBox = document.getElementById('plan-checkout-modal') || document.getElementById('plan-checkout-panel');
-    if (modalOrBox) {
-      modalOrBox.style.display = 'none';
-      modalOrBox.classList.add('hidden');
-    }
-  }
-
-  async function handlePlanCheckoutSubmit(e) {
-    if (e) e.preventDefault();
-
-    const planInput = document.getElementById('checkout-plan-input');
-    const fallbackKey = typeof pendingCheckoutPlanKey !== 'undefined' ? pendingCheckoutPlanKey : 'monthly';
-    const planKey = resolvePlanKey((planInput && planInput.value) || fallbackKey) || 'monthly';
-    const methodEl = document.getElementById('checkout-payment-method');
-    const paymentMethod = methodEl && methodEl.value === 'pix' ? 'pix' : 'card';
-
-    const phoneEl =
-      document.getElementById('checkout-phone') ||
-      document.getElementById('checkout-whatsapp') ||
-      document.querySelector('[data-checkout="phone"]');
-    const emailEl =
-      document.getElementById('checkout-email') ||
-      document.querySelector('[data-checkout="email"]');
-    const consentEl =
-      document.getElementById('checkout-lgpd-consent') ||
-      document.querySelector('[data-checkout="lgpd"]');
-
-    const rawPhone = phoneEl ? phoneEl.value : '';
-    const rawEmail = emailEl ? emailEl.value : '';
-    const consentAccepted = Boolean(consentEl && consentEl.checked);
-
-    const validPhone =
-      typeof isValidPhoneBR === 'function'
-        ? isValidPhoneBR(rawPhone)
-        : String(rawPhone).replace(/\D/g, '').length >= 10;
-    const validEmail =
-      typeof isValidEmail === 'function'
-        ? isValidEmail(rawEmail)
-        : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(rawEmail).trim());
-
-    if (!validPhone) {
-      notifyUser('Informe um WhatsApp válido com DDD.', 3500);
-      if (phoneEl) phoneEl.focus();
-      return;
-    }
-
-    if (!validEmail) {
-      notifyUser('Informe um e-mail válido.', 3500);
-      if (emailEl) emailEl.focus();
-      return;
-    }
-
-    if (!consentAccepted) {
-      notifyUser('Marque o aceite LGPD abaixo para continuar.', 3500);
-      if (consentEl) consentEl.focus();
-      return;
-    }
+  async function activatePlanFlow(planKey, paymentMethod) {
+    const session = getSessionUser();
+    const email = (session && session.email) || state.subscription?.contact?.email || 'cliente@exemplo.com';
+    const phone = (session && session.phone) || state.subscription?.contact?.whatsapp || '11999999999';
 
     const record = buildSubscriptionRecord({
-      planKey,
-      email: rawEmail,
-      phone: rawPhone,
+      planKey: resolvePlanKey(planKey),
+      email,
+      phone,
       paymentMethod,
       consentAccepted: true
     });
 
     state.subscription = record;
-    recordLgpdConsent({
-      action: 'consent_granted_at_checkout',
-      channel: 'whatsapp_email',
-      email: record.contact.email,
-      phone: record.contact.whatsapp,
-      planId: record.planId,
-      notes: `Pagamento: ${paymentMethod.toUpperCase()} • Aviso em ${formatDateBR(record.alertDate)}`
-    });
+    recordLgpdConsent({ action: 'consent_granted_at_checkout', email, phone, planId: record.planId });
     saveState();
 
-    const syncResult = await syncSubscriptionWithBackend(record);
-    if (syncResult.synced) {
+    const sync = await syncSubscriptionWithBackend(record);
+    if (sync.synced) {
       record.status = 'active';
       saveState();
     }
 
-    closePlanCheckout();
     renderSubscriptionsSection();
     notifyUser(
       paymentMethod === 'pix'
-        ? `Pix gerado para ${record.planLabel}! Aviso em ${formatDateBR(record.alertDate)}.`
-        : `${record.planLabel} ativado! Aviso em ${formatDateBR(record.alertDate)}.`,
+        ? `Pix pronto para ${record.planLabel}! Alerta em ${formatDateBR(record.alertDate)}.`
+        : `${record.planLabel} ativado! Alerta em ${formatDateBR(record.alertDate)}.`,
       4000
     );
   }
 
-  function ensureSubscriptionsUI() {
-    const section =
-      document.getElementById('subscriptions-section') ||
-      document.getElementById('plans-section');
-    if (!section) return;
-
-    let host = document.getElementById('plans-lgpd-checkout-container');
-    if (!host) {
-      host = document.createElement('div');
-      host.id = 'plans-lgpd-checkout-container';
-      host.style.cssText = 'width: 100%; margin-top: 10px; display: flex; flex-direction: column; gap: 12px;';
-
-      host.innerHTML = `
-        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 12px 14px; border-radius: 12px; background: #f59e0b; color: #0f172a; box-shadow: 0 4px 14px rgba(245,158,11,0.28);">
-          <div style="font-size: 0.92rem; font-weight: 800;">Teste grátis por 7 dias</div>
-          <button type="button" data-plan="trial_7d" style="padding: 8px 16px; border-radius: 8px; border: none; background: #0f172a; color: #fbbf24; font-size: 0.84rem; font-weight: 800; cursor: pointer;">
-            Fazer upgrade
-          </button>
-        </div>
-
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px;">
-          <button type="button" data-plan="monthly" style="padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(59,130,246,0.45); background: rgba(37,99,235,0.16); color: #f8fafc; font-weight: 700; font-size: 0.9rem; cursor: pointer; text-align: left;">
-            Plano Mensal
-            <span style="display: block; font-size: 0.74rem; font-weight: 400; color: #94a3b8; margin-top: 2px;">Cartão ou Pix →</span>
-          </button>
-          <button type="button" data-plan="annual" style="padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(148,163,184,0.28); background: rgba(15,23,42,0.5); color: #f8fafc; font-weight: 700; font-size: 0.9rem; cursor: pointer; text-align: left;">
-            Plano Anual
-            <span style="display: block; font-size: 0.74rem; font-weight: 400; color: #94a3b8; margin-top: 2px;">Cartão ou Pix →</span>
-          </button>
-        </div>
-
-        <form id="plan-checkout-modal" style="display: none; border: 1px solid rgba(245,158,11,0.45); border-radius: 12px; padding: 14px; background: rgba(15,23,42,0.82); flex-direction: column; gap: 10px;">
-          <input type="hidden" id="checkout-plan-input" value="monthly" />
-          <input type="hidden" id="checkout-payment-method" value="card" />
-
-          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-            <div>
-              <strong id="checkout-selected-plan-title" style="font-size: 0.96rem;">Checkout</strong>
-              <span id="checkout-selected-plan-rule" style="display: block; font-size: 0.74rem; color: #94a3b8; margin-top: 2px;"></span>
-            </div>
-            <button type="button" id="cancel-plan-checkout-btn" style="background: transparent; border: 1px solid rgba(148,163,184,0.3); color: #cbd5e1; border-radius: 6px; padding: 4px 9px; font-size: 0.74rem; cursor: pointer;">Fechar</button>
-          </div>
-
-          <div style="display: flex; gap: 8px;">
-            <button type="button" data-payment-method="card" style="flex: 1; padding: 8px 10px; border-radius: 8px; border: 1px solid #fbbf24; background: rgba(245,158,11,0.16); color: #fde68a; font-size: 0.82rem; font-weight: 700; cursor: pointer;">Cartão</button>
-            <button type="button" data-payment-method="pix" style="flex: 1; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.45); color: #cbd5e1; font-size: 0.82rem; font-weight: 700; cursor: pointer;">Pix</button>
-          </div>
-
-          <div id="checkout-card-fields" style="display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8px;">
-            <input type="text" inputmode="numeric" placeholder="Número do cartão" style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.65); color: #f8fafc; font-size: 0.82rem;" />
-            <input type="text" inputmode="numeric" placeholder="MM/AA" style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.65); color: #f8fafc; font-size: 0.82rem;" />
-            <input type="text" inputmode="numeric" placeholder="CVV" style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.65); color: #f8fafc; font-size: 0.82rem;" />
-          </div>
-
-          <div id="checkout-pix-info" style="display: none; padding: 8px 10px; border-radius: 8px; border: 1px dashed rgba(52,211,153,0.45); background: rgba(16,185,129,0.08); color: #6ee7b7; font-size: 0.78rem;">
-            Pagamento instantâneo via Pix liberado após confirmar seus dados abaixo.
-          </div>
-
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px;">
-            <input id="checkout-phone" type="tel" required placeholder="WhatsApp com DDD" style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.65); color: #f8fafc; font-size: 0.84rem;" />
-            <input id="checkout-email" type="email" required placeholder="Seu e-mail" style="padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(2,6,23,0.65); color: #f8fafc; font-size: 0.84rem;" />
-          </div>
-
-          <button type="submit" id="confirm-plan-checkout-btn" style="align-self: flex-start; padding: 8px 18px; border-radius: 8px; border: none; background: #f59e0b; color: #0f172a; font-size: 0.84rem; font-weight: 800; cursor: pointer;">
-            Confirmar
-          </button>
-
-          <label style="display: flex; align-items: flex-start; gap: 6px; font-size: 0.7rem; color: #94a3b8; line-height: 1.35; cursor: pointer; border-top: 1px solid rgba(148,163,184,0.14); padding-top: 8px;">
-            <input id="checkout-lgpd-consent" type="checkbox" required style="margin-top: 2px; transform: scale(0.9);" />
-            <span>LGPD: autorizo o uso do WhatsApp e e-mail apenas para avisos de vencimento.</span>
-          </label>
-        </form>
-
-        <div id="subscription-status-card" style="font-size: 0.74rem; color: #94a3b8;"></div>
-      `;
-
-      section.appendChild(host);
-
-      host.querySelectorAll('[data-payment-method]').forEach((btn) => {
-        btn.addEventListener('click', () => updatePaymentMethodUI(btn.dataset.paymentMethod));
-      });
-
-      const cancelBtn = document.getElementById('cancel-plan-checkout-btn');
-      if (cancelBtn) cancelBtn.addEventListener('click', closePlanCheckout);
-
-      const checkoutForm = document.getElementById('plan-checkout-modal');
-      if (checkoutForm) checkoutForm.addEventListener('submit', handlePlanCheckoutSubmit);
+  function showVoiceResultPreview(transcript, parsed) {
+    const box = document.getElementById('voice-result');
+    if (!box) return;
+    box.style.display = 'block';
+    let span = document.getElementById('voice-transcript');
+    if (!span) {
+      span = document.createElement('span');
+      span.id = 'voice-transcript';
+      box.appendChild(span);
     }
+    span.textContent = parsed
+      ? `"${transcript}" → ${parsed.description} (${formatBRL(parsed.amount)}${parsed.totalInstallments > 1 ? ` em ${parsed.totalInstallments}x` : ''})`
+      : `"${transcript}"`;
   }
 
-  function renderSubscriptionsSection() {
-    ensureSubscriptionsUI();
-    const card = document.getElementById('subscription-status-card');
-    if (!card) return;
-
-    const sub = state.subscription;
-    if (!sub) {
-      card.innerHTML =
-        '<div style="font-size: 0.7rem; color: #64748b;">LGPD: dados protegidos e usados apenas para avisos de vencimento.</div>';
-      return;
+  function setVoiceRecordingUI(isRecording) {
+    state.isRecording = Boolean(isRecording);
+    const btn = getVoiceButton();
+    const wave = document.getElementById('voice-wave');
+    if (btn) {
+      btn.classList.toggle('is-recording', state.isRecording);
+      btn.setAttribute('aria-pressed', state.isRecording ? 'true' : 'false');
     }
-
-    const emailDisplay = state.hideBalance && typeof maskEmailForUI === 'function'
-      ? maskEmailForUI(sub.contact && sub.contact.email)
-      : escapeHtml((sub.contact && sub.contact.email) || '-');
-    const phoneDisplay = state.hideBalance && typeof maskPhoneForUI === 'function'
-      ? maskPhoneForUI(sub.contact && sub.contact.whatsapp)
-      : escapeHtml((sub.contact && sub.contact.whatsapp) || '-');
-
-    const optedOut = Boolean(sub.notifications && sub.notifications.optedOut);
-    const alertStatusText = optedOut ? 'Avisos revogados' : `Alerta em ${formatDateBR(sub.alertDate)}`;
-    const methodLabel = sub.paymentMethod === 'pix' ? 'Pix' : 'Cartão';
-
-    card.innerHTML = `
-      <div style="border: 1px solid rgba(148,163,184,0.18); border-radius: 10px; padding: 10px 12px; background: rgba(15,23,42,0.35); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-        <div style="font-size: 0.74rem; color: #cbd5e1;">
-          <strong>${escapeHtml(sub.planLabel)}</strong> (${methodLabel}) • ${escapeHtml(alertStatusText)} • ${phoneDisplay} / ${emailDisplay}
-        </div>
-        <div style="display: flex; gap: 8px;">
-          ${
-            !optedOut
-              ? '<button type="button" id="revoke-lgpd-consent-btn" style="background: transparent; border: none; color: #fbbf24; font-size: 0.7rem; text-decoration: underline; cursor: pointer; padding: 0;">Revogar avisos</button>'
-              : ''
-          }
-          <button type="button" id="erase-local-sub-btn" style="background: transparent; border: none; color: #f87171; font-size: 0.7rem; text-decoration: underline; cursor: pointer; padding: 0;">Apagar dados</button>
-        </div>
-      </div>
-    `;
-
-    const revokeBtn = document.getElementById('revoke-lgpd-consent-btn');
-    if (revokeBtn) revokeBtn.addEventListener('click', revokeLgpdNotificationConsent);
-    const eraseBtn = document.getElementById('erase-local-sub-btn');
-    if (eraseBtn) eraseBtn.addEventListener('click', clearLocalSubscriptionAndLogs);
+    if (wave) wave.classList.toggle('active', state.isRecording);
   }
 
-  function initSubscriptionPlans() {
-    ensureSubscriptionsUI();
+  function parseVoiceTransaction(rawTranscript) {
+    const txt = String(rawTranscript || '').trim();
+    if (!txt) return null;
+    const type = /\b(recebi|salário|salario|entrada|ganhei|freela|venda)\b/i.test(txt)
+      ? 'income'
+      : /\b(investi|investimento|tesouro|cdb|ação|acao|fii|cripto)\b/i.test(txt)
+        ? 'investment'
+        : 'expense';
 
-    document.querySelectorAll('[data-plan], [data-subscription-plan]').forEach((btn) => {
-      if (btn.dataset.planBound === '1') return;
-      btn.dataset.planBound = '1';
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        const rawKey = btn.dataset.plan || btn.dataset.subscriptionPlan || btn.id || btn.textContent;
-        openPlanCheckout(rawKey);
-      });
-    });
+    const instMatch = txt.match(/\b(\d{1,2})\s*(?:x|vezes|parcelas?)\b/i);
+    const totalInstallments = instMatch ? Math.min(60, Math.max(1, parseInt(instMatch[1], 10))) : 1;
 
-    const checkoutForm = document.getElementById('plan-checkout-modal') || document.getElementById('checkout-form');
-    if (checkoutForm && checkoutForm.tagName === 'FORM' && !checkoutForm.dataset.submitBound) {
-      checkoutForm.dataset.submitBound = '1';
-      checkoutForm.addEventListener('submit', handlePlanCheckoutSubmit);
-    }
+    const moneyMatch = txt.match(/(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/i);
+    const amount = moneyMatch ? sanitizeReceiptAmount(parseCurrencyInput(moneyMatch[1])) : null;
+    if (!amount) return null;
 
-    renderSubscriptionsSection();
+    const description =
+      txt
+        .replace(/\b(gastei|paguei|comprei|recebi|ganhei|investi|no\s+pix|no\s+crédito|em\s+\d+\s*(?:x|vezes|parcelas?))\b/gi, ' ')
+        .replace(/\b(?:r\$\s*)?\d+(?:[.,]\d{1,2})?\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 60) || (type === 'income' ? 'Entrada por Voz' : 'Lançamento por Voz');
+
+    return { description, amount, type, category: type === 'income' ? 'Salário' : type === 'investment' ? 'Investimentos' : 'Outros', totalInstallments };
   }
 
-  function renderGoals() {
-    const listEl = document.getElementById('goals-list');
-    if (!listEl) return;
+  function addTransaction({ description, amount, type = 'expense', category = 'Outros', date = todayISO(), totalInstallments = 1, isPaid = true }) {
+    const cleanAmount = sanitizeReceiptAmount(amount);
+    if (!cleanAmount) return [];
 
-    const { balance, referenceIncome } = computeSummary();
-    if (!Array.isArray(state.goals) || !state.goals.length) {
-      listEl.innerHTML =
-        '<p style="color: var(--text-secondary); font-size: 0.9rem;">Nenhuma meta cadastrada ainda. Crie uma meta personalizada com o valor do seu objetivo.</p>';
-      return;
-    }
-
-    listEl.innerHTML = state.goals
-      .map((rawGoal) => {
-        const goal = typeof normalizeGoal === 'function' ? normalizeGoal(rawGoal) : rawGoal;
-        const target = Math.max(1, Number(goal.targetAmount) || 1);
-        const current =
-          goal.linkMode === 'balance'
-            ? Math.max(0, balance)
-            : goal.linkMode === 'income'
-              ? Math.max(0, referenceIncome)
-              : Math.max(0, goal.savedAmount || 0);
-        const pct = Math.min(100, Math.max(0, Math.round((current / target) * 100)));
-        const currentText = state.hideBalance ? 'R$ ••••' : formatBRL(current);
-        const targetText = state.hideBalance ? 'R$ ••••' : formatBRL(target);
-
-        return `
-          <div class="card goal-card" data-goal-id="${escapeHtml(goal.id)}" style="margin: 0; padding: 14px 16px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px;">
-              <strong>${escapeHtml(goal.name)}</strong>
-              <span style="font-size: 0.85rem; color: var(--text-secondary);">${pct}%</span>
-            </div>
-            <div style="font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 8px;">
-              ${currentText} de ${targetText}
-            </div>
-            <div style="width: 100%; height: 8px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden;">
-              <div style="width: ${pct}%; height: 100%; background: #3b82f6;"></div>
-            </div>
-          </div>
-        `;
-      })
-      .join('');
-  }
-
-  function renderAll() {
-    if (typeof renderAuthVisibility === 'function') renderAuthVisibility();
-    if (typeof toggleHideBalanceVisual === 'function') toggleHideBalanceVisual();
-    renderDashboard();
-    renderTransactions();
-    renderInstallments();
-    renderGoals();
-    renderSubscriptionsSection();
-  }
-
-  function hasRecentDuplicateTransaction(description, amount, installments, baseDate) {
     const now = Date.now();
-    const sig = `${String(description || '').trim().toLowerCase()}|${Number(amount).toFixed(2)}|${installments}|${baseDate}`;
-    const prevSig = typeof lastReceiptSignature !== 'undefined' ? lastReceiptSignature : '';
-    const prevTs = typeof lastReceiptTimestamp !== 'undefined' ? lastReceiptTimestamp : 0;
-    if (sig === prevSig && now - prevTs < 5000) {
-      return true;
-    }
-    if (typeof lastReceiptSignature !== 'undefined') lastReceiptSignature = sig;
-    if (typeof lastReceiptTimestamp !== 'undefined') lastReceiptTimestamp = now;
-    return false;
-  }
+    const sig = `${description}|${cleanAmount}|${totalInstallments}|${date}`;
+    if (sig === lastReceiptSignature && now - lastReceiptTimestamp < 4000) return [];
+    lastReceiptSignature = sig;
+    lastReceiptTimestamp = now;
 
-  function addTransaction({
-    description,
-    amount,
-    type = 'expense',
-    category = 'Outros',
-    date = todayISO(),
-    totalInstallments = 1,
-    isPaid = true,
-    skipDuplicateGuard = false
-  }) {
-    const cleanAmount =
-      (typeof sanitizeReceiptAmount === 'function' ? sanitizeReceiptAmount(amount) : null) ??
-      Math.abs(Number(amount) || 0);
-    if (!cleanAmount || cleanAmount <= 0) return [];
-
-    const installments = Math.max(1, Math.min(120, parseInt(totalInstallments, 10) || 1));
-    const cleanDesc = String(description || 'Lançamento').trim() || 'Lançamento';
-    const cleanCat = String(category || 'Outros').trim() || 'Outros';
-    const baseDate = String(date || todayISO()).slice(0, 10);
-
-    if (!skipDuplicateGuard && hasRecentDuplicateTransaction(cleanDesc, cleanAmount, installments, baseDate)) {
-      return [];
-    }
-
-    const normalizedType =
-      type === 'income' ? 'income' : type === 'investment' ? 'investment' : 'expense';
+    const installments = Math.max(1, Math.min(60, parseInt(totalInstallments, 10) || 1));
     const created = [];
-    const stamp = Date.now();
 
     if (installments > 1) {
-      const groupId = `grp_${stamp}_${Math.random().toString(36).slice(2, 7)}`;
-      const baseInstallment = Number((cleanAmount / installments).toFixed(2));
-      const diffCents = Number((cleanAmount - baseInstallment * installments).toFixed(2));
-
+      const base = Number((cleanAmount / installments).toFixed(2));
+      const diff = Number((cleanAmount - base * installments).toFixed(2));
       for (let i = 1; i <= installments; i++) {
-        const instAmount =
-          i === installments
-            ? Number((baseInstallment + diffCents).toFixed(2))
-            : baseInstallment;
-
-        const tx = {
-          id: `tx_${stamp}_${i}_${Math.random().toString(36).slice(2, 6)}`,
-          installmentGroupId: groupId,
-          description: cleanDesc,
-          amount: instAmount,
-          originalTotalAmount: Number(cleanAmount.toFixed(2)),
-          paymentMethod: 'installment',
-          type: normalizedType,
-          category: cleanCat,
-          date: addMonthsISO(baseDate, i - 1),
+        created.push({
+          id: `tx_${now}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+          description: String(description || 'Lançamento').trim(),
+          amount: i === installments ? Number((base + diff).toFixed(2)) : base,
+          type,
+          category,
+          date: addMonthsISO(date, i - 1),
           installmentNumber: i,
           totalInstallments: installments,
           isPaid: i === 1 ? Boolean(isPaid) : false
-        };
-        state.transactions.unshift(tx);
-        created.push(tx);
+        });
       }
+      state.transactions.unshift(...created);
     } else {
       const tx = {
-        id: `tx_${stamp}_${Math.random().toString(36).slice(2, 7)}`,
-        description: cleanDesc,
-        amount: Number(cleanAmount.toFixed(2)),
-        originalTotalAmount: Number(cleanAmount.toFixed(2)),
-        paymentMethod: 'cash',
-        type: normalizedType,
-        category: cleanCat,
-        date: baseDate,
+        id: `tx_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        description: String(description || 'Lançamento').trim(),
+        amount: cleanAmount,
+        type,
+        category,
+        date: String(date || todayISO()).slice(0, 10),
         installmentNumber: 1,
         totalInstallments: 1,
         isPaid: Boolean(isPaid)
@@ -1373,203 +837,248 @@ function renderBalanceEvolutionChart() {
     return created;
   }
 
-  function shrinkImageLeve(file) {
-    return new Promise((resolve) => {
-      if (!file || !file.type || !file.type.startsWith('image/')) {
-        resolve({ blob: file, mimeType: (file && file.type) || 'application/octet-stream' });
+  function stopVoiceRecognition() {
+    if (activeRecognition) {
+      try { activeRecognition.stop(); } catch (_) {}
+      activeRecognition = null;
+    }
+    setVoiceRecordingUI(false);
+    resetVoicePrompt();
+  }
+
+  function startVoiceRecognition() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      notifyUser('Reconhecimento de voz não suportado neste navegador.', 3500);
+      return;
+    }
+    if (state.isRecording || activeRecognition) {
+      stopVoiceRecognition();
+      return;
+    }
+    voiceTranscriptBuffer = '';
+    const rec = new SpeechRec();
+    rec.lang = 'pt-BR';
+    rec.interimResults = true;
+    activeRecognition = rec;
+    setVoiceRecordingUI(true);
+    notifyUser('Ouvindo... fale descrição e valor.', 0);
+
+    rec.onresult = (event) => {
+      let text = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        text += event.results[i]?.[0]?.transcript || '';
+      }
+      voiceTranscriptBuffer = text.trim();
+      showVoiceResultPreview(voiceTranscriptBuffer, parseVoiceTransaction(voiceTranscriptBuffer));
+    };
+    rec.onerror = () => {
+      stopVoiceRecognition();
+      notifyUser('Não foi possível capturar o áudio.', 3500);
+    };
+    rec.onend = () => {
+      const spoken = voiceTranscriptBuffer;
+      voiceTranscriptBuffer = '';
+      stopVoiceRecognition();
+      const parsed = parseVoiceTransaction(spoken);
+      if (!parsed) {
+        if (spoken) notifyUser(`Ouvi "${spoken}", mas não identifiquei o valor.`, 3500);
         return;
       }
+      addTransaction({ ...parsed, date: todayISO(), isPaid: true });
+      notifyUser(`Lançado por voz: ${parsed.description} (${formatBRL(parsed.amount)}).`, 3500);
+    };
+    rec.start();
+  }
 
-      if (file.size <= 350 * 1024 && typeof createImageBitmap !== 'function') {
-        resolve({ blob: file, mimeType: file.type });
-        return;
-      }
+  function renderAll() {
+    renderAuthVisibility();
+    toggleHideBalanceVisual();
+    renderDashboard();
+    renderTransactions();
+    renderInstallments();
+    renderGoals();
+    renderSubscriptionsSection();
+  }
 
-      const url = URL.createObjectURL(file);
-      const img = new Image();
-
-      img.onload = () => {
-        try {
-          const w = img.naturalWidth || img.width || 0;
-          const h = img.naturalHeight || img.height || 0;
-          if (!w || !h) {
-            URL.revokeObjectURL(url);
-            resolve({ blob: file, mimeType: file.type });
-            return;
-          }
-
-          const maxSide = Math.max(w, h);
-          const ratio = maxSide > _MAX_SIDE ? _MAX_SIDE / maxSide : 1;
-          const outW = Math.max(1, Math.round(w * ratio));
-          const outH = Math.max(1, Math.round(h * ratio));
-
-          const canvas = document.createElement('canvas');
-          canvas.width = outW;
-          canvas.height = outH;
-          const ctx = canvas.getContext('2d', { alpha: false });
-          if (!ctx) {
-            URL.revokeObjectURL(url);
-            resolve({ blob: file, mimeType: file.type });
-            return;
-          }
-
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, outW, outH);
-          ctx.drawImage(img, 0, 0, outW, outH);
-
-          canvas.toBlob(
-            (blob) => {
-              URL.revokeObjectURL(url);
-              canvas.width = 0;
-              canvas.height = 0;
-              if (blob && blob.size > 0) {
-                resolve({ blob, mimeType: 'image/jpeg' });
-              } else {
-                resolve({ blob: file, mimeType: file.type });
-              }
-            },
-            'image/jpeg',
-            _JPEG_QUALITY
-          );
-        } catch (_) {
-          URL.revokeObjectURL(url);
-          resolve({ blob: file, mimeType: file.type });
-        }
-      };
-
-      img.onerror = () => {
-        URL.revokeObjectURL(url);
-        resolve({ blob: file, mimeType: file.type });
-      };
-
-      img.src = url;
+  function switchSection(sectionId) {
+    document.querySelectorAll('.app-section').forEach((sec) => {
+      sec.style.display = sec.id === sectionId ? (sec.id === 'dashboard-section' ? 'flex' : 'block') : 'none';
+    });
+    document.querySelectorAll('.nav-item').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.section === sectionId);
     });
   }
 
-  function blobToBase64(blob) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = String(reader.result || '');
-        const base64 = result.includes(',') ? result.split(',')[1] : result;
-        resolve(base64);
-      };
-      reader.onerror = reject;
-      reader.readAsDataURL(blob);
+  function bindEvents() {
+    document.querySelectorAll('.nav-item').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.section) switchSection(btn.dataset.section);
+      });
+    });
+
+    document.getElementById('show-register-btn')?.addEventListener('click', () => {
+      document.getElementById('login-form').style.display = 'none';
+      document.getElementById('register-form').style.display = 'block';
+    });
+
+    document.getElementById('show-login-btn')?.addEventListener('click', () => {
+      document.getElementById('register-form').style.display = 'none';
+      document.getElementById('login-form').style.display = 'block';
+    });
+
+    document.getElementById('login-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const email = document.getElementById('login-email')?.value || '';
+      setSessionUser({ email });
+      state = loadState();
+      renderAll();
+      notifyUser('Sessão iniciada.', 2500);
+    });
+
+    document.getElementById('register-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const name = document.getElementById('reg-name')?.value || '';
+      const email = document.getElementById('reg-email')?.value || '';
+      const phone = document.getElementById('reg-phone')?.value || '';
+      setSessionUser({ name, email, phone });
+      state = loadState();
+      renderAll();
+      notifyUser('Conta criada com sucesso.', 2500);
+    });
+
+    document.getElementById('logout-btn')?.addEventListener('click', () => {
+      setSessionUser(null);
+      notifyUser('Você saiu da conta.', 2500);
+    });
+
+    document.getElementById('toggle-balance-btn')?.addEventListener('click', () => {
+      state.hideBalance = !state.hideBalance;
+      saveState();
+      renderAll();
+    });
+
+    const dateInput = document.getElementById('date');
+    if (dateInput && !dateInput.value) dateInput.value = todayISO();
+
+    document.getElementById('transaction-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const description = document.getElementById('description')?.value || '';
+      const amount = document.getElementById('amount')?.value || '';
+      const date = document.getElementById('date')?.value || todayISO();
+      const type = document.getElementById('type')?.value || 'expense';
+      const category = document.getElementById('category')?.value || 'Outros';
+      const totalInstallments = document.getElementById('installments')?.value || 1;
+
+      const created = addTransaction({ description, amount, type, category, date, totalInstallments, isPaid: true });
+      if (!created.length) {
+        notifyUser('Informe um valor válido maior que zero.', 3000);
+        return;
+      }
+      e.target.reset();
+      if (dateInput) dateInput.value = todayISO();
+      notifyUser('Lançamento adicionado.', 2500);
+    });
+
+    document.getElementById('filter-start-date')?.addEventListener('change', (e) => {
+      state.filterStartDate = e.target.value || '';
+      renderTransactions();
+    });
+    document.getElementById('filter-end-date')?.addEventListener('change', (e) => {
+      state.filterEndDate = e.target.value || '';
+      renderTransactions();
+    });
+    document.getElementById('clear-filter-btn')?.addEventListener('click', () => {
+      state.filterStartDate = '';
+      state.filterEndDate = '';
+      const s = document.getElementById('filter-start-date');
+      const en = document.getElementById('filter-end-date');
+      if (s) s.value = '';
+      if (en) en.value = '';
+      renderTransactions();
+    });
+    document.getElementById('print-report-btn')?.addEventListener('click', () => window.print());
+
+    document.getElementById('goal-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const name = (document.getElementById('goal-title')?.value || '').trim();
+      const targetAmount = sanitizeReceiptAmount(document.getElementById('goal-target')?.value);
+      if (!name || !targetAmount) {
+        notifyUser('Preencha nome e valor alvo da meta.', 3000);
+        return;
+      }
+      state.goals.push({ id: `goal_${Date.now()}`, name, targetAmount, savedAmount: 0, linkMode: 'manual' });
+      saveState();
+      e.target.reset();
+      renderGoals();
+      notifyUser('Meta salva.', 2500);
+    });
+
+    getVoiceButton()?.addEventListener('click', (e) => {
+      e.preventDefault();
+      startVoiceRecognition();
+    });
+
+    document.getElementById('start-trial-7d-btn')?.addEventListener('click', () => {
+      activatePlanFlow('trial_7d', 'card');
+    });
+
+    document.getElementById('copy-pix-btn')?.addEventListener('click', async () => {
+      const pixVal = document.getElementById('pix-key-input')?.value || '';
+      try {
+        await navigator.clipboard.writeText(pixVal);
+      } catch (_) {}
+      await activatePlanFlow(getSelectedHtmlPlanKey(), 'pix');
+    });
+
+    document.getElementById('confirm-card-btn')?.addEventListener('click', async () => {
+      const num = (document.getElementById('card-number')?.value || '').replace(/\D/g, '');
+      if (num.length < 8) {
+        notifyUser('Informe os dados do cartão para confirmar.', 3000);
+        return;
+      }
+      await activatePlanFlow(getSelectedHtmlPlanKey(), 'card');
+    });
+
+    document.getElementById('scan-receipt-btn')?.addEventListener('click', async () => {
+      const input = document.getElementById('receipt-file-input');
+      const file = input && input.files && input.files[0];
+      if (!file) {
+        notifyUser('Selecione uma imagem ou PDF de comprovante.', 3000);
+        return;
+      }
+      notifyUser('Processando comprovante...', 0);
+      const tesseract = typeof window.ensureTesseractLoaded === 'function' ? await window.ensureTesseractLoaded() : null;
+      if (!tesseract || !file.type.startsWith('image/')) {
+        notifyUser('OCR indisponível para este arquivo; lance manualmente.', 4000);
+        return;
+      }
+      try {
+        const res = await tesseract.recognize(file, 'por');
+        const text = res?.data?.text || '';
+        const match = text.match(/R\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/i);
+        const val = match ? sanitizeReceiptAmount(parseCurrencyInput(match[1])) : null;
+        if (!val) {
+          notifyUser('Não foi possível ler o valor no comprovante.', 3500);
+          return;
+        }
+        document.getElementById('description').value = file.name.replace(/\.[^.]+$/, '').slice(0, 40) || 'Comprovante';
+        document.getElementById('amount').value = val.toFixed(2);
+        notifyUser(`Valor detectado: ${formatBRL(val)}. Revise e adicione.`, 4000);
+      } catch (_) {
+        notifyUser('Falha ao ler o comprovante.', 3500);
+      }
     });
   }
 
-  function detectInstallmentsFromText(text) {
-    const raw = String(text || '');
-    if (!raw.trim()) return 1;
-    const patterns = [
-      /\b(\d{1,2})\s*[x×]\b/i,
-      /\(\s*(\d{1,2})\s*[x×]\s*R?\$?/i,
-      /\b(?:em|de|parcelado\s+em|parcelas\s+em|até)\s+(\d{1,2})\s*(?:x|vezes|parcelas?)\b/i,
-      /\b(\d{1,2})\s*(?:vezes|parcelas?)\b/i,
-      /\b0?([2-9]|1[0-2])\s*\/\s*(0?[2-9]|1[0-2])\b/i
-    ];
-    for (const re of patterns) {
-      const m = raw.match(re);
-      if (m) {
-        const candidate = parseInt(m[1], 10);
-        if (candidate >= 2 && candidate <= 72) {
-          return candidate;
-        }
-      }
-    }
-    return 1;
+  function initApp() {
+    bindEvents();
+    renderAll();
   }
 
-  function stripDatesHoursAndIdsFromText(text) {
-    return String(text || '')
-      .replace(/\b\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}\b/g, ' ')
-      .replace(/\b\d{2,4}[\/\-.]\d{1,2}[\/\-.]\d{1,2}\b/g, ' ')
-      .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ')
-      .replace(/\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/g, ' ')
-      .replace(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b/g, ' ')
-      .replace(/\b(?:operação|operacao|aut|nsu|aid|série|serie|protocolo|chave(?:\s+de\s+acesso)?|nfc-?e|nf-?e)\s*#?\s*[:\-]?\s*[a-z0-9\s.-]{6,}/gi, ' ')
-      .replace(/(?:\d[\s.-]*){8,}/g, ' ')
-      .replace(/(?:^|[^\d,])(?:19|20)[.\s]?\d{2}(?=$|[^\d,])/g, ' ');
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initApp, { once: true });
+  } else {
+    initApp();
   }
-
-  function extractPaidValueFromReceiptText(text) {
-    if (!text || typeof text !== 'string') return null;
-
-    const linhas = text
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-
-    const termosIgnorar = [
-      'CHAVE DE ACESSO', 'PROTOCOLO', 'CNPJ', 'CPF', 'LEI FEDERAL', 'TRIBUTOS',
-      'NSU', 'NFC-E', 'NF-E', 'SERIE', 'SÉRIE', 'OPERADORA', 'CAIXA',
-      'CONSULTA', 'HTTP', 'WWW.', 'DATA DE AUTORIZA', 'CONSUMIDOR',
-      'EMISSÃO', 'EMISSAO', 'VENCIMENTO'
-    ];
-
-    const termosPrioritarios = [
-      'VALOR PAGO', 'VALOR TOTAL', 'TOTAL A PAGAR', 'TOTAL GERAL',
-      'TOTAL', 'VALOR DA COMPRA', 'VALOR DO PIX', 'PIX'
-    ];
-
-    const temTermoIgnorado = (linha) => {
-      const upper = linha.toUpperCase();
-      return termosIgnorar.some((termo) => upper.includes(termo));
-    };
-
-    const extrairValoresDaLinha = (linha) => {
-      if (!linha || temTermoIgnorado(linha)) return [];
-
-      const limpa = stripDatesHoursAndIdsFromText(linha);
-      const regex =
-        /R\$\s*(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)|(\d{1,3}(?:[.\s]\d{3})+,\d{1,2}|\d+,\d{1,2})\b/gi;
-
-      const encontrados = [];
-      for (const m of limpa.matchAll(regex)) {
-        const bruto = (m[1] || m[2] || '').replace(/\s+/g, '');
-        const parsed =
-          typeof parseCurrencyInput === 'function'
-            ? parseCurrencyInput(bruto)
-            : Number(bruto.replace(/\./g, '').replace(',', '.'));
-        const val =
-          typeof sanitizeReceiptAmount === 'function'
-            ? sanitizeReceiptAmount(parsed)
-            : Number.isFinite(parsed)
-              ? parsed
-              : null;
-        if (val !== null) {
-          encontrados.push({
-            val,
-            hasRS: /R\$/i.test(m[0]),
-            hasComma: bruto.includes(',')
-          });
-        }
-      }
-      return encontrados;
-    };
-
-    for (let i = 0; i < linhas.length; i++) {
-      const linha = linhas[i];
-      const upper = linha.toUpperCase();
-      if (temTermoIgnorado(linha)) continue;
-
-      if (termosPrioritarios.some((t) => upper.includes(t))) {
-        const mesmos = extrairValoresDaLinha(linha);
-        if (mesmos.length) {
-          return mesmos[mesmos.length - 1].val;
-        }
-        const proximos = linhas[i + 1] ? extrairValoresDaLinha(linhas[i + 1]) : [];
-        if (proximos.length) {
-          return proximos[proximos.length - 1].val;
-        }
-      }
-    }
-
-    const todos = linhas.flatMap((l) => extrairValoresDaLinha(l));
-    if (!todos.length) return null;
-
-    const comRS = todos.filter((x) => x.hasRS);
-    const pool = comRS.length ? comRS : todos;
-    return pool.reduce((max, cur) => (cur.val > max ? cur.val : max), pool[0].val);
-  }
+})();

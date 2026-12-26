@@ -10,6 +10,16 @@
   const MAX_IMAGE_SIDE = 1280;
   const JPEG_QUALITY = 0.82;
 
+  const GOAL_PRESETS = [
+    'Reserva de emergência',
+    'Viagem',
+    'Carro próprio',
+    'Casa própria',
+    'Quitar dívidas',
+    'Estudos / Curso',
+    'Setup / Equipamento'
+  ];
+
   const PLAN_RULES = {
     trial_7d: {
       id: 'trial_7d',
@@ -266,30 +276,80 @@
     const mode = ['manual', 'balance', 'income'].includes(goal.linkMode) ? goal.linkMode : 'manual';
     return {
       id: goal.id || `goal_${Date.now()}`,
-      name: goal.name || goal.title || 'Meta',
+      name: goal.name || goal.title || 'Reserva de emergência',
       targetAmount: Math.max(0, Number(goal.targetAmount ?? goal.target ?? 0) || 0),
       savedAmount: Math.max(0, Number(goal.savedAmount || 0) || 0),
       linkMode: mode
     };
   }
 
-  function ensureGoalLinkSelect() {
+  function ensureGoalFormEnhancements() {
     const form = document.getElementById('goal-form');
-    if (!form || document.getElementById('goal-link-mode')) return;
+    if (!form) return;
 
-    const submitBtn = form.querySelector('button[type="submit"]');
-    const group = document.createElement('div');
-    group.className = 'form-group';
-    group.innerHTML = `
-      <label for="goal-link-mode">Origem do Progresso</label>
-      <select id="goal-link-mode">
-        <option value="manual">Manual (aportes)</option>
-        <option value="balance">Saldo Atual</option>
-        <option value="income">Entradas Totais</option>
-      </select>
-    `;
-    if (submitBtn) form.insertBefore(group, submitBtn);
-    else form.appendChild(group);
+    const titleInput = document.getElementById('goal-title');
+    if (titleInput && !document.getElementById('goal-preset-select')) {
+      const presetWrap = document.createElement('div');
+      presetWrap.className = 'form-group';
+      const optionsHtml = [
+        '<option value="">Escolha uma conquista padrão...</option>',
+        ...GOAL_PRESETS.map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`),
+        '<option value="__custom__">Personalizada (digitar conquista)</option>'
+      ].join('');
+      presetWrap.innerHTML = `
+        <label for="goal-preset-select">Conquista Padrão</label>
+        <select id="goal-preset-select">${optionsHtml}</select>
+      `;
+      const titleGroup = titleInput.closest('.form-group') || titleInput.parentElement;
+      if (titleGroup) form.insertBefore(presetWrap, titleGroup);
+
+      const presetSelect = document.getElementById('goal-preset-select');
+      presetSelect.addEventListener('change', () => {
+        const val = presetSelect.value;
+        if (!val) return;
+        if (val === '__custom__') {
+          titleInput.value = '';
+          titleInput.focus();
+        } else {
+          titleInput.value = val;
+        }
+      });
+    }
+
+    if (!document.getElementById('goal-link-mode')) {
+      const submitBtn = form.querySelector('button[type="submit"]');
+      const group = document.createElement('div');
+      group.className = 'form-group';
+      group.innerHTML = `
+        <label for="goal-link-mode">Origem do Progresso</label>
+        <select id="goal-link-mode">
+          <option value="manual">Manual (aportes)</option>
+          <option value="balance">Saldo Atual</option>
+          <option value="income">Entradas Totais</option>
+        </select>
+      `;
+      if (submitBtn) form.insertBefore(group, submitBtn);
+      else form.appendChild(group);
+    }
+  }
+
+  function promptGoalNameFromPresets(currentName) {
+    const listText = GOAL_PRESETS.map((p, i) => `${i + 1} - ${p}`).join('\n');
+    const raw = window.prompt(
+      `Escolha o número da conquista ou digite o nome (ex.: Viagem, Carro):\n${listText}`,
+      currentName || GOAL_PRESETS[0]
+    );
+    if (raw === null) return null;
+    const trimmed = String(raw).trim();
+    const num = parseInt(trimmed, 10);
+    if (Number.isFinite(num) && num >= 1 && num <= GOAL_PRESETS.length) {
+      return GOAL_PRESETS[num - 1];
+    }
+    if (!trimmed || /^\d+([.,]\d+)?$/.test(trimmed)) {
+      notifyUser('Digite o nome da conquista (ex.: Viagem, Carro), não apenas um valor.', 3500);
+      return null;
+    }
+    return trimmed.slice(0, 50);
   }
 
   function renderBalanceEvolutionChart() {
@@ -609,7 +669,7 @@
   }
 
   function renderGoals() {
-    ensureGoalLinkSelect();
+    ensureGoalFormEnhancements();
     const listEl = document.getElementById('goals-list');
     if (!listEl) return;
 
@@ -649,6 +709,7 @@
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
               ${g.linkMode === 'manual' ? `<button type="button" class="goal-add-btn btn-secondary" data-goal-idx="${idx}" style="padding:5px 10px;font-size:0.78rem;">+ Aportar</button>` : ''}
+              <button type="button" class="goal-edit-name-btn btn-secondary" data-goal-idx="${idx}" style="padding:5px 10px;font-size:0.78rem;">Editar meta</button>
               <button type="button" class="goal-edit-target-btn btn-secondary" data-goal-idx="${idx}" style="padding:5px 10px;font-size:0.78rem;">Editar alvo</button>
               <button type="button" class="goal-delete-btn" data-goal-idx="${idx}" style="background:transparent;border:1px solid rgba(248,113,113,0.35);color:#f87171;padding:5px 10px;border-radius:6px;font-size:0.78rem;cursor:pointer;">Excluir</button>
             </div>
@@ -670,6 +731,21 @@
         saveState();
         renderGoals();
         notifyUser(`Aporte de ${formatBRL(val)} registrado em "${norm.name}".`, 2500);
+      });
+    });
+
+    listEl.querySelectorAll('.goal-edit-name-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.goalIdx);
+        const goal = state.goals[idx];
+        if (!goal) return;
+        const norm = normalizeGoal(goal);
+        const nextName = promptGoalNameFromPresets(norm.name);
+        if (!nextName) return;
+        state.goals[idx] = { ...norm, name: nextName };
+        saveState();
+        renderGoals();
+        notifyUser(`Conquista atualizada para "${nextName}".`, 2500);
       });
     });
 
@@ -1311,7 +1387,7 @@
   }
 
   function bindEvents() {
-    ensureGoalLinkSelect();
+    ensureGoalFormEnhancements();
 
     document.querySelectorAll('.nav-item').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1403,11 +1479,13 @@
 
     document.getElementById('goal-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
-      const name = (document.getElementById('goal-title')?.value || '').trim();
+      const presetVal = document.getElementById('goal-preset-select')?.value || '';
+      const typedName = (document.getElementById('goal-title')?.value || '').trim();
+      const name = typedName || (presetVal && presetVal !== '__custom__' ? presetVal : 'Reserva de emergência');
       const targetAmount = sanitizeReceiptAmount(document.getElementById('goal-target')?.value);
       const linkMode = document.getElementById('goal-link-mode')?.value || 'manual';
-      if (!name || !targetAmount) {
-        notifyUser('Preencha nome e valor alvo da meta.', 3000);
+      if (!targetAmount) {
+        notifyUser('Informe um valor alvo maior que zero.', 3000);
         return;
       }
       state.goals.push({
@@ -1421,6 +1499,8 @@
       e.target.reset();
       const modeSelect = document.getElementById('goal-link-mode');
       if (modeSelect) modeSelect.value = 'manual';
+      const presetSelect = document.getElementById('goal-preset-select');
+      if (presetSelect) presetSelect.value = '';
       renderGoals();
       notifyUser('Meta salva.', 2500);
     });

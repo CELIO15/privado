@@ -113,7 +113,20 @@
   }
 
   function normalizePhoneBR(raw) {
-    return String(raw || '').replace(/\D/g, '');
+    const digits = String(raw || '').replace(/\D/g, '');
+    if (digits.length === 13 && digits.startsWith('55')) return digits.slice(2);
+    if (digits.length === 12 && digits.startsWith('55')) return digits.slice(2);
+    return digits;
+  }
+
+  function isValidEmail(email) {
+    const s = String(email || '').trim().toLowerCase();
+    return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s);
+  }
+
+  function isValidPhoneBR(phone) {
+    const d = normalizePhoneBR(phone);
+    return d.length === 10 || d.length === 11;
   }
 
   function maskEmailForUI(email) {
@@ -796,6 +809,63 @@
     return resolvePlanKey(checked ? checked.value : pendingCheckoutPlanKey || 'trial_7d');
   }
 
+  function resolveCheckoutContact() {
+    const session = getSessionUser() || {};
+    const emailInput = document.getElementById('checkout-email') || document.getElementById('subscriber-email');
+    const phoneInput = document.getElementById('checkout-whatsapp') || document.getElementById('subscriber-whatsapp');
+
+    const rawEmail = (emailInput && emailInput.value) || session.email || state.subscription?.contact?.email || '';
+    const rawPhone = (phoneInput && phoneInput.value) || session.phone || state.subscription?.contact?.whatsapp || '';
+
+    const cleanEmail = String(rawEmail || '').trim().toLowerCase();
+    const cleanPhone = normalizePhoneBR(rawPhone);
+
+    const emailOk = isValidEmail(cleanEmail);
+    const phoneOk = isValidPhoneBR(cleanPhone);
+
+    if (!emailOk && !phoneOk) {
+      return {
+        ok: false,
+        error: 'Informe um e-mail válido e um WhatsApp com DDD (10 ou 11 dígitos) para receber avisos.'
+      };
+    }
+    if (!emailOk) {
+      return { ok: false, error: 'Informe um e-mail válido para ativar o plano.' };
+    }
+    if (!phoneOk) {
+      return { ok: false, error: 'Informe um WhatsApp válido com DDD (10 ou 11 dígitos).' };
+    }
+
+    return { ok: true, email: cleanEmail, phone: cleanPhone };
+  }
+
+  function ensureCheckoutContactInputs() {
+    const plansSection = document.getElementById('plans-section');
+    if (!plansSection || document.getElementById('checkout-contact-box')) return;
+
+    const card = plansSection.querySelector('.card');
+    if (!card) return;
+
+    const session = getSessionUser() || {};
+    const box = document.createElement('div');
+    box.id = 'checkout-contact-box';
+    box.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin:12px 0;';
+    box.innerHTML = `
+      <div class="form-group" style="margin:0;">
+        <label for="checkout-email">E-mail para avisos</label>
+        <input id="checkout-email" type="email" placeholder="voce@exemplo.com" value="${escapeHtml(session.email || state.subscription?.contact?.email || '')}" />
+      </div>
+      <div class="form-group" style="margin:0;">
+        <label for="checkout-whatsapp">WhatsApp (com DDD)</label>
+        <input id="checkout-whatsapp" type="tel" placeholder="11999999999" value="${escapeHtml(session.phone || state.subscription?.contact?.whatsapp || '')}" />
+      </div>
+    `;
+
+    const statusCard = document.getElementById('subscription-status-card');
+    if (statusCard) card.insertBefore(box, statusCard);
+    else card.appendChild(box);
+  }
+
   function recordLgpdConsent({ action, channel, email, phone, planId, notes }) {
     if (!Array.isArray(state.lgpdConsentLog)) state.lgpdConsentLog = [];
     state.lgpdConsentLog.unshift({
@@ -975,6 +1045,8 @@
       plansSection.querySelector('.card')?.appendChild(statusCard);
     }
 
+    ensureCheckoutContactInputs();
+
     if (!sub) {
       statusCard.innerHTML = '<div style="font-size:0.78rem;color:var(--text-secondary);">LGPD: dados protegidos e usados apenas para avisos de vencimento.</div>';
       return;
@@ -1034,9 +1106,13 @@
   }
 
   async function activatePlanFlow(planKey, paymentMethod, options = {}) {
-    const session = getSessionUser();
-    const email = (session && session.email) || state.subscription?.contact?.email || 'cliente@exemplo.com';
-    const phone = (session && session.phone) || state.subscription?.contact?.whatsapp || '11999999999';
+    const contact = resolveCheckoutContact();
+    if (!contact.ok) {
+      notifyUser(contact.error, 4000);
+      return;
+    }
+
+    const { email, phone } = contact;
     const isPendingPix = paymentMethod === 'pix' && options.pendingConfirmation === true;
 
     const record = buildSubscriptionRecord({

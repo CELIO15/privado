@@ -99,15 +99,6 @@
     return String(raw || '').replace(/\D/g, '');
   }
 
-  function isValidPhoneBR(raw) {
-    const digits = normalizePhoneBR(raw);
-    return digits.length >= 10 && digits.length <= 13;
-  }
-
-  function isValidEmail(raw) {
-    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(raw || '').trim());
-  }
-
   function maskEmailForUI(email) {
     const s = String(email || '').trim();
     const [user, domain] = s.split('@');
@@ -191,7 +182,7 @@
     toast.style.display = 'block';
 
     const statusEl = document.getElementById('voice-status');
-    if (statusEl && /ouvindo|microfone|voz|áudio|audio|falha|permissão/i.test(message)) {
+    if (statusEl && /ouvindo|microfone|voz|áudio|audio|falha|permissão|comprovante|enviado|lançado/i.test(message)) {
       statusEl.textContent = String(message);
     }
 
@@ -234,16 +225,9 @@
   function renderAuthVisibility() {
     const authScreen = document.getElementById('auth-screen');
     const appScreen = document.getElementById('app-screen');
-    const user = getSessionUser();
-
     if (authScreen && appScreen) {
-      if (user) {
-        authScreen.style.display = 'none';
-        appScreen.style.display = 'flex';
-      } else {
-        authScreen.style.display = 'none';
-        appScreen.style.display = 'flex';
-      }
+      authScreen.style.display = 'none';
+      appScreen.style.display = 'flex';
     }
   }
 
@@ -759,31 +743,183 @@
     if (wave) wave.classList.toggle('active', state.isRecording);
   }
 
+  function normalizeVoiceNumberWords(raw) {
+    let txt = String(raw || '').toLowerCase();
+    const units = {
+      zero: 0, um: 1, uma: 1, dois: 2, duas: 2, três: 3, tres: 3,
+      quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9,
+      dez: 10, onze: 11, doze: 12, treze: 13, quatorze: 14, catorze: 14,
+      quinze: 15, dezesseis: 16, dezessete: 17, dezoito: 18, dezenove: 19
+    };
+    const tens = {
+      vinte: 20, trinta: 30, quarenta: 40, cinquenta: 50,
+      sessenta: 60, setenta: 70, oitenta: 80, noventa: 90
+    };
+    const hundreds = {
+      cem: 100, cento: 100, duzentos: 200, duzentas: 200,
+      trezentos: 300, trezentas: 300, quatrocentos: 400, quatrocentas: 400,
+      quinhentos: 500, quinhentas: 500, seiscentos: 600, seiscentas: 600,
+      setecentos: 700, setecentas: 700, oitocentos: 800, oitocentas: 800,
+      novecentos: 900, novecentas: 900
+    };
+
+    txt = txt
+      .replace(/\brs\b|\breais?\b|\breal\b/gi, ' ')
+      .replace(/\bcentavos?\b/gi, ' ')
+      .replace(/\bvírgula\b|\bvirgula\b/gi, ',')
+      .replace(/\be\s+meio\b/gi, ',50')
+      .replace(/\bmeia\b/gi, ',50');
+
+    txt = txt.replace(
+      /\b(?:(um|uma|dois|duas|três|tres|quatro|cinco|seis|sete|oito|nove|\d+)\s+)?mil\b/gi,
+      (_, mult) => {
+        const m = mult ? (units[mult.toLowerCase()] ?? parseInt(mult, 10)) : 1;
+        return String((Number.isFinite(m) ? m : 1) * 1000);
+      }
+    );
+
+    const tokens = Object.keys({ ...hundreds, ...tens, ...units }).join('|');
+    const combo = new RegExp(`\\b(?:${tokens})(?:\\s+(?:e\\s+)?(?:${tokens}))*\\b`, 'gi');
+    txt = txt.replace(combo, (match) => {
+      const parts = match.toLowerCase().split(/\s+/).filter((p) => p && p !== 'e');
+      let total = 0;
+      let hasAny = false;
+      for (const p of parts) {
+        if (hundreds[p] !== undefined) { total += hundreds[p]; hasAny = true; }
+        else if (tens[p] !== undefined) { total += tens[p]; hasAny = true; }
+        else if (units[p] !== undefined) { total += units[p]; hasAny = true; }
+      }
+      return hasAny ? String(total) : match;
+    });
+    return txt;
+  }
+
+  function detectCategoryFromText(text, type) {
+    const t = String(text || '').toLowerCase();
+    if (/\b(mercado|supermercado|feira|padaria|açougue|acougue|hortifruti|alimenta)\b/.test(t)) return 'Alimentação';
+    if (/\b(aluguel|condomínio|condominio|luz|energia|água|agua|internet|gás|gas|moradia)\b/.test(t)) return 'Moradia';
+    if (/\b(uber|99|gasolina|combustível|combustivel|ônibus|onibus|metrô|metro|veículo|veiculo|carro)\b/.test(t)) return 'Veículo';
+    if (/\b(farmácia|farmacia|médico|medico|consulta|exame|remédio|remedio|saúde|saude)\b/.test(t)) return 'Saúde';
+    if (type === 'income' || /\b(salário|salario|receita|freela)\b/.test(t)) return 'Salário';
+    if (type === 'investment' || /\b(investi|tesouro|cdb|ação|acao|fii|cripto)\b/.test(t)) return 'Investimentos';
+    return 'Outros';
+  }
+
+  function detectInstallmentsFromText(text) {
+    const match = String(text || '').match(/\b(\d{1,2})\s*(?:x|×|vezes|parcelas?)\b/i);
+    if (!match) return 1;
+    const n = parseInt(match[1], 10);
+    return n >= 2 && n <= 60 ? n : 1;
+  }
+
   function parseVoiceTransaction(rawTranscript) {
-    const txt = String(rawTranscript || '').trim();
-    if (!txt) return null;
-    const type = /\b(recebi|salário|salario|entrada|ganhei|freela|venda)\b/i.test(txt)
+    const original = String(rawTranscript || '').trim();
+    if (!original) return null;
+
+    const normalized = normalizeVoiceNumberWords(original);
+    const type = /\b(recebi|salário|salario|entrada|ganhei|freela|pix\s+recebido|venda)\b/i.test(normalized)
       ? 'income'
-      : /\b(investi|investimento|tesouro|cdb|ação|acao|fii|cripto)\b/i.test(txt)
+      : /\b(investi|investimento|tesouro|cdb|ação|acao|ações|acoes|fii|cripto)\b/i.test(normalized)
         ? 'investment'
         : 'expense';
 
-    const instMatch = txt.match(/\b(\d{1,2})\s*(?:x|vezes|parcelas?)\b/i);
-    const totalInstallments = instMatch ? Math.min(60, Math.max(1, parseInt(instMatch[1], 10))) : 1;
+    const totalInstallments = detectInstallmentsFromText(normalized);
+    const withoutInst = normalized.replace(/\b(?:em|de|parcelado\s+em|até)?\s*\d{1,2}\s*(?:x|vezes|parcelas?)\b/gi, ' ');
+    const matches = [...withoutInst.matchAll(/(?:r\$\s*)?(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/gi)];
 
-    const moneyMatch = txt.match(/(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/i);
-    const amount = moneyMatch ? sanitizeReceiptAmount(parseCurrencyInput(moneyMatch[1])) : null;
+    let amount = 0;
+    for (const m of matches) {
+      const candidate = sanitizeReceiptAmount(parseCurrencyInput(m[1]));
+      if (candidate !== null && candidate > amount) amount = candidate;
+    }
     if (!amount) return null;
 
+    const category = detectCategoryFromText(normalized, type);
     const description =
-      txt
-        .replace(/\b(gastei|paguei|comprei|recebi|ganhei|investi|no\s+pix|no\s+crédito|em\s+\d+\s*(?:x|vezes|parcelas?))\b/gi, ' ')
+      original
+        .replace(/\b(gastei|paguei|comprei|recebi|ganhei|investi|no\s+crédito|no\s+debito|no\s+débito|no\s+pix|em\s+\d+\s*(?:x|vezes|parcelas?))\b/gi, ' ')
         .replace(/\b(?:r\$\s*)?\d+(?:[.,]\d{1,2})?\b/gi, ' ')
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 60) || (type === 'income' ? 'Entrada por Voz' : 'Lançamento por Voz');
 
-    return { description, amount, type, category: type === 'income' ? 'Salário' : type === 'investment' ? 'Investimentos' : 'Outros', totalInstallments };
+    return { description, amount, type, category, totalInstallments };
+  }
+
+  function extractPaidValueFromReceiptText(text) {
+    if (!text) return null;
+    const lines = String(text).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const ignoreTerms = ['CHAVE DE ACESSO', 'PROTOCOLO', 'CNPJ', 'CPF', 'NSU', 'NFC-E', 'NF-E', 'SERIE', 'SÉRIE', 'HTTP', 'WWW.'];
+    const priorityTerms = ['VALOR PAGO', 'VALOR TOTAL', 'TOTAL A PAGAR', 'TOTAL GERAL', 'TOTAL', 'VALOR DO PIX', 'PIX'];
+
+    const extractNums = (line) => {
+      const upper = line.toUpperCase();
+      if (ignoreTerms.some((t) => upper.includes(t))) return [];
+      const clean = line
+        .replace(/\b\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}\b/g, ' ')
+        .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ')
+        .replace(/\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/g, ' ')
+        .replace(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b/g, ' ');
+      const out = [];
+      for (const m of clean.matchAll(/R\$\s*(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)|(\d{1,3}(?:[.\s]\d{3})+,\d{1,2}|\d+,\d{1,2})\b/gi)) {
+        const val = sanitizeReceiptAmount(parseCurrencyInput((m[1] || m[2] || '').replace(/\s+/g, '')));
+        if (val !== null) out.push({ val, hasRS: /R\$/i.test(m[0]) });
+      }
+      return out;
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+      const upper = lines[i].toUpperCase();
+      if (priorityTerms.some((t) => upper.includes(t))) {
+        const same = extractNums(lines[i]);
+        if (same.length) return same[same.length - 1].val;
+        const next = lines[i + 1] ? extractNums(lines[i + 1]) : [];
+        if (next.length) return next[next.length - 1].val;
+      }
+    }
+
+    const all = lines.flatMap(extractNums);
+    if (!all.length) return null;
+    const withRS = all.filter((x) => x.hasRS);
+    const pool = withRS.length ? withRS : all;
+    return pool.reduce((max, cur) => (cur.val > max ? cur.val : max), pool[0].val);
+  }
+
+  function shrinkImageLeve(file) {
+    return new Promise((resolve) => {
+      if (!file || !file.type || !file.type.startsWith('image/')) {
+        resolve(file);
+        return;
+      }
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || 0;
+          const h = img.naturalHeight || 0;
+          if (!w || !h) { URL.revokeObjectURL(url); resolve(file); return; }
+          const maxSide = Math.max(w, h);
+          const ratio = maxSide > MAX_IMAGE_SIDE ? MAX_IMAGE_SIDE / maxSide : 1;
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(w * ratio));
+          canvas.height = Math.max(1, Math.round(h * ratio));
+          const ctx = canvas.getContext('2d', { alpha: false });
+          if (!ctx) { URL.revokeObjectURL(url); resolve(file); return; }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          canvas.toBlob((blob) => {
+            URL.revokeObjectURL(url);
+            resolve(blob && blob.size > 0 ? blob : file);
+          }, 'image/jpeg', JPEG_QUALITY);
+        } catch (_) {
+          URL.revokeObjectURL(url);
+          resolve(file);
+        }
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); resolve(file); };
+      img.src = url;
+    });
   }
 
   function addTransaction({ description, amount, type = 'expense', category = 'Outros', date = todayISO(), totalInstallments = 1, isPaid = true }) {
@@ -856,39 +992,68 @@
       stopVoiceRecognition();
       return;
     }
+
     voiceTranscriptBuffer = '';
+    let submitted = false;
     const rec = new SpeechRec();
     rec.lang = 'pt-BR';
     rec.interimResults = true;
+    rec.continuous = false;
     activeRecognition = rec;
+
     setVoiceRecordingUI(true);
-    notifyUser('Ouvindo... fale descrição e valor.', 0);
+    notifyUser('Ouvindo... fale descrição, valor e parcelas.', 0);
 
     rec.onresult = (event) => {
       let text = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
         text += event.results[i]?.[0]?.transcript || '';
       }
-      voiceTranscriptBuffer = text.trim();
-      showVoiceResultPreview(voiceTranscriptBuffer, parseVoiceTransaction(voiceTranscriptBuffer));
+      const combined = text.trim();
+      if (combined) {
+        voiceTranscriptBuffer = combined;
+        showVoiceResultPreview(combined, parseVoiceTransaction(combined));
+      }
     };
+
     rec.onerror = () => {
       stopVoiceRecognition();
       notifyUser('Não foi possível capturar o áudio.', 3500);
     };
+
     rec.onend = () => {
-      const spoken = voiceTranscriptBuffer;
+      const spoken = String(voiceTranscriptBuffer || '').trim();
       voiceTranscriptBuffer = '';
       stopVoiceRecognition();
+      if (!spoken || submitted) return;
+
       const parsed = parseVoiceTransaction(spoken);
       if (!parsed) {
-        if (spoken) notifyUser(`Ouvi "${spoken}", mas não identifiquei o valor.`, 3500);
+        notifyUser(`Ouvi "${spoken}", mas não identifiquei o valor.`, 3500);
         return;
       }
-      addTransaction({ ...parsed, date: todayISO(), isPaid: true });
-      notifyUser(`Lançado por voz: ${parsed.description} (${formatBRL(parsed.amount)}).`, 3500);
+
+      submitted = true;
+      const created = addTransaction({
+        description: parsed.description,
+        amount: parsed.amount,
+        type: parsed.type,
+        category: parsed.category,
+        date: todayISO(),
+        totalInstallments: parsed.totalInstallments,
+        isPaid: true
+      });
+      if (created.length) {
+        notifyUser(`Enviado por voz: ${parsed.description} (${formatBRL(parsed.amount)}).`, 3500);
+      }
     };
-    rec.start();
+
+    try {
+      rec.start();
+    } catch (_) {
+      stopVoiceRecognition();
+      notifyUser('Erro ao iniciar o microfone.', 3500);
+    }
   }
 
   function renderAll() {
@@ -1047,24 +1212,44 @@
         notifyUser('Selecione uma imagem ou PDF de comprovante.', 3000);
         return;
       }
-      notifyUser('Processando comprovante...', 0);
+
+      notifyUser('Escaneando e enviando comprovante...', 0);
       const tesseract = typeof window.ensureTesseractLoaded === 'function' ? await window.ensureTesseractLoaded() : null;
       if (!tesseract || !file.type.startsWith('image/')) {
         notifyUser('OCR indisponível para este arquivo; lance manualmente.', 4000);
         return;
       }
+
       try {
-        const res = await tesseract.recognize(file, 'por');
+        const preparedFile = await shrinkImageLeve(file);
+        const res = await tesseract.recognize(preparedFile, 'por');
         const text = res?.data?.text || '';
-        const match = text.match(/R\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/i);
-        const val = match ? sanitizeReceiptAmount(parseCurrencyInput(match[1])) : null;
+        const val = extractPaidValueFromReceiptText(text);
         if (!val) {
-          notifyUser('Não foi possível ler o valor no comprovante.', 3500);
+          notifyUser('Não foi possível identificar o valor no comprovante.', 3500);
           return;
         }
-        document.getElementById('description').value = file.name.replace(/\.[^.]+$/, '').slice(0, 40) || 'Comprovante';
-        document.getElementById('amount').value = val.toFixed(2);
-        notifyUser(`Valor detectado: ${formatBRL(val)}. Revise e adicione.`, 4000);
+
+        const type = document.getElementById('type')?.value || 'expense';
+        const category = detectCategoryFromText(text, type);
+        const totalInstallments = detectInstallmentsFromText(text);
+        const description = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 40) || 'Comprovante';
+        const date = document.getElementById('date')?.value || todayISO();
+
+        const created = addTransaction({
+          description,
+          amount: val,
+          type,
+          category,
+          date,
+          totalInstallments,
+          isPaid: true
+        });
+
+        if (input) input.value = '';
+        if (created.length) {
+          notifyUser(`Comprovante lançado: ${description} (${formatBRL(val)}).`, 4000);
+        }
       } catch (_) {
         notifyUser('Falha ao ler o comprovante.', 3500);
       }

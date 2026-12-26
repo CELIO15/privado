@@ -915,7 +915,7 @@
       'pointer-events:none',
       'user-select:none',
       'white-space:nowrap',
-      'transition:opacity 0.06s ease',
+      'transition:opacity 0.05s ease',
       'z-index:2'
     ].join(';');
     parent.appendChild(ghost);
@@ -925,34 +925,50 @@
     }
     input.removeAttribute('placeholder');
 
-    const syncGhost = () => {
-      const hasVal = String(input.value || '').trim().length > 0;
-      ghost.style.opacity = hasVal ? '0' : '1';
-      ghost.style.display = hasVal ? 'none' : 'inline';
-    };
-
-    const clearOnInteract = () => {
-      if (isExampleLikeValue(input.value, kind)) {
-        input.value = '';
-      }
+    const hideGhost = () => {
       ghost.style.opacity = '0';
       ghost.style.display = 'none';
     };
 
+    const syncGhost = () => {
+      const val = String(input.value || '');
+      if (isExampleLikeValue(val, kind)) {
+        input.value = '';
+      }
+      const hasVal = String(input.value || '').trim().length > 0;
+      ghost.style.display = hasVal ? 'none' : 'inline';
+      ghost.style.opacity = hasVal ? '0' : '1';
+    };
+
     syncGhost();
 
-    input.addEventListener('pointerdown', clearOnInteract);
-    input.addEventListener('focus', () => {
-      clearOnInteract();
-      requestAnimationFrame(syncGhost);
+    input.addEventListener('pointerdown', () => {
+      if (isExampleLikeValue(input.value, kind)) input.value = '';
+      hideGhost();
     });
-    input.addEventListener('beforeinput', clearOnInteract);
+    input.addEventListener('focus', () => {
+      if (isExampleLikeValue(input.value, kind)) input.value = '';
+      hideGhost();
+    });
+    input.addEventListener('beforeinput', () => {
+      if (isExampleLikeValue(input.value, kind)) input.value = '';
+      hideGhost();
+    });
     input.addEventListener('keydown', (e) => {
       if (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Delete') {
-        clearOnInteract();
+        if (isExampleLikeValue(input.value, kind)) input.value = '';
+        hideGhost();
       }
     });
-    input.addEventListener('input', syncGhost);
+    input.addEventListener('input', () => {
+      const val = String(input.value || '');
+      if (val.length > 0) {
+        hideGhost();
+      } else {
+        syncGhost();
+      }
+    });
+    input.addEventListener('animationstart', hideGhost);
     input.addEventListener('blur', syncGhost);
   }
 
@@ -985,7 +1001,7 @@
         <div class="form-group" style="margin:0;">
           <label for="checkout-email" style="font-weight:700;color:#e2e8f0;">E-mail para avisos *</label>
           <div style="position:relative;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(2,6,23,0.55);overflow:hidden;">
-            <input id="checkout-email" type="email" autocomplete="email" value="${escapeHtml(initialEmail)}" style="position:relative;z-index:1;width:100%;border:none;background:transparent;padding:9px 12px;color:#f8fafc;outline:none;" />
+            <input id="checkout-email" type="email" autocomplete="off" value="${escapeHtml(initialEmail)}" style="position:relative;z-index:1;width:100%;border:none;background:transparent;padding:9px 12px;color:#f8fafc;outline:none;" />
           </div>
         </div>
         <div class="form-group" style="margin:0;">
@@ -993,7 +1009,7 @@
           <div style="display:flex;align-items:center;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(2,6,23,0.55);overflow:hidden;">
             <span style="padding:9px 10px;font-size:0.84rem;font-weight:700;color:#93c5fd;background:rgba(56,189,248,0.12);border-right:1px solid rgba(148,163,184,0.25);user-select:none;">(DDD)</span>
             <div style="position:relative;flex:1;display:flex;align-items:center;">
-              <input id="checkout-whatsapp" type="tel" inputmode="numeric" autocomplete="tel-national" value="${escapeHtml(initialPhoneFormatted)}" style="position:relative;z-index:1;width:100%;border:none;background:transparent;padding:9px 12px;color:#f8fafc;outline:none;" />
+              <input id="checkout-whatsapp" type="tel" inputmode="numeric" autocomplete="off" value="${escapeHtml(initialPhoneFormatted)}" style="position:relative;z-index:1;width:100%;border:none;background:transparent;padding:9px 12px;color:#f8fafc;outline:none;" />
             </div>
           </div>
         </div>
@@ -1015,7 +1031,7 @@
     attachGhostPlaceholder(phoneInput, 'ex.: 12345-6789', 'phone');
 
     attachGhostPlaceholder(document.getElementById('reg-email'), 'ex.: voce@dominio.com', 'email');
-    attachGhostPlaceholder(document.getElementById('reg-phone'), 'ex.: (11) 12345-6789', 'phone');
+    attachGhostPlaceholder(document.getElementById('reg-phone'), 'ex.: (DDD) 12345-6789', 'phone');
 
     emailInput?.addEventListener('input', () => {
       checkoutContactValidated = false;

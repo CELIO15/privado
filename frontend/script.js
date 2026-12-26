@@ -812,7 +812,7 @@
     state.lgpdConsentLog = state.lgpdConsentLog.slice(0, 50);
   }
 
-  function buildSubscriptionRecord({ planKey, email, phone, paymentMethod, consentAccepted }) {
+  function buildSubscriptionRecord({ planKey, email, phone, paymentMethod, consentAccepted, status }) {
     const rule = PLAN_RULES[planKey] || PLAN_RULES.monthly;
     const startDate = todayISO();
     const expirationDate = addDaysISO(startDate, rule.durationDays);
@@ -826,7 +826,7 @@
       planId: rule.id,
       planLabel: rule.label,
       paymentMethod: method,
-      status: 'active_pending_backend_sync',
+      status: status || 'active_pending_backend_sync',
       startDate,
       alertDate,
       expirationDate,
@@ -858,6 +858,7 @@
           mode: isTrial ? 'trial' : 'upgrade',
           isTrial,
           paymentMethod: record.paymentMethod,
+          status: record.status,
           startDate: record.startDate,
           alertDate: record.alertDate,
           expirationDate: record.expirationDate,
@@ -880,6 +881,14 @@
         tone: 'info',
         badge: 'Teste disponível',
         message: 'Teste grátis de 7 dias disponível para ativação.'
+      };
+    }
+
+    if (sub.status === 'pending_pix_confirmation') {
+      return {
+        tone: 'warn',
+        badge: 'PIX pendente',
+        message: `Chave PIX copiada para ${sub.planLabel}. Aguardando confirmação do pagamento para ativar.`
       };
     }
 
@@ -972,15 +981,33 @@
     }
 
     const optedOut = Boolean(sub.notifications && sub.notifications.optedOut);
+    const isPendingPix = sub.status === 'pending_pix_confirmation';
     statusCard.innerHTML = `
       <div style="border:1px solid rgba(148,163,184,0.2);border-radius:10px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:0.8rem;">
-        <span><strong>${escapeHtml(sub.planLabel)}</strong> (${sub.paymentMethod === 'pix' ? 'Pix' : 'Cartão'}) • ${maskPhoneForUI(sub.contact?.whatsapp)} / ${maskEmailForUI(sub.contact?.email)}</span>
-        <div style="display:flex;gap:10px;">
+        <span><strong>${escapeHtml(sub.planLabel)}</strong> (${sub.paymentMethod === 'pix' ? 'Pix' : 'Cartão'} • ${isPendingPix ? 'Aguardando confirmação' : 'Ativo'}) • ${maskPhoneForUI(sub.contact?.whatsapp)} / ${maskEmailForUI(sub.contact?.email)}</span>
+        <div style="display:flex;gap:10px;align-items:center;">
+          ${isPendingPix ? '<button type="button" id="confirm-pix-paid-btn" class="btn-primary" style="padding:4px 10px;font-size:0.76rem;">Confirmar pagamento PIX</button>' : ''}
           ${!optedOut ? '<button type="button" id="revoke-lgpd-consent-btn" style="background:transparent;border:none;color:#fbbf24;text-decoration:underline;cursor:pointer;">Revogar avisos</button>' : ''}
           <button type="button" id="erase-local-sub-btn" style="background:transparent;border:none;color:#f87171;text-decoration:underline;cursor:pointer;">Apagar dados</button>
         </div>
       </div>
     `;
+
+    document.getElementById('confirm-pix-paid-btn')?.addEventListener('click', async () => {
+      sub.status = 'active_pending_backend_sync';
+      sub.startDate = todayISO();
+      const rule = PLAN_RULES[sub.planId] || PLAN_RULES.monthly;
+      sub.expirationDate = addDaysISO(sub.startDate, rule.durationDays);
+      sub.alertDate = addDaysISO(sub.startDate, rule.alertOnDay);
+      saveState();
+      const sync = await syncSubscriptionWithBackend(sub);
+      if (sync.synced) {
+        sub.status = 'active';
+        saveState();
+      }
+      renderSubscriptionsSection();
+      notifyUser(`Pagamento PIX confirmado para ${sub.planLabel}!`, 3500);
+    });
 
     document.getElementById('revoke-lgpd-consent-btn')?.addEventListener('click', async () => {
       sub.notifications = { whatsappEnabled: false, emailEnabled: false, optedOut: true, optedOutAt: new Date().toISOString() };
@@ -1006,33 +1033,40 @@
     });
   }
 
-  async function activatePlanFlow(planKey, paymentMethod) {
+  async function activatePlanFlow(planKey, paymentMethod, options = {}) {
     const session = getSessionUser();
     const email = (session && session.email) || state.subscription?.contact?.email || 'cliente@exemplo.com';
     const phone = (session && session.phone) || state.subscription?.contact?.whatsapp || '11999999999';
+    const isPendingPix = paymentMethod === 'pix' && options.pendingConfirmation === true;
 
     const record = buildSubscriptionRecord({
       planKey: resolvePlanKey(planKey),
       email,
       phone,
       paymentMethod,
-      consentAccepted: true
+      consentAccepted: true,
+      status: isPendingPix ? 'pending_pix_confirmation' : 'active_pending_backend_sync'
     });
 
     state.subscription = record;
-    recordLgpdConsent({ action: 'consent_granted_at_checkout', email, phone, planId: record.planId });
+    recordLgpdConsent({
+      action: isPendingPix ? 'pix_copied_pending_confirmation' : 'consent_granted_at_checkout',
+      email,
+      phone,
+      planId: record.planId
+    });
     saveState();
 
     const sync = await syncSubscriptionWithBackend(record);
-    if (sync.synced) {
+    if (sync.synced && !isPendingPix) {
       record.status = 'active';
       saveState();
     }
 
     renderSubscriptionsSection();
     notifyUser(
-      paymentMethod === 'pix'
-        ? `Pix pronto para ${record.planLabel}! Alerta em ${formatDateBR(record.alertDate)}.`
+      isPendingPix
+        ? `Chave PIX copiada para ${record.planLabel}. Confirme o pagamento para ativar.`
         : `${record.planLabel} ativado! Alerta em ${formatDateBR(record.alertDate)}.`,
       4000
     );
@@ -1593,7 +1627,7 @@
       try {
         await navigator.clipboard.writeText(pixVal);
       } catch (_) {}
-      await activatePlanFlow(getSelectedHtmlPlanKey(), 'pix');
+      await activatePlanFlow(getSelectedHtmlPlanKey(), 'pix', { pendingConfirmation: true });
     });
 
     document.getElementById('confirm-card-btn')?.addEventListener('click', async () => {

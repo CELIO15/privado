@@ -120,6 +120,17 @@
     return digits;
   }
 
+  function formatPhoneBRInput(raw) {
+    const d = normalizePhoneBR(raw).slice(0, 11);
+    if (!d) return '';
+    if (d.length <= 2) return `(${d}`;
+    const ddd = d.slice(0, 2);
+    const rest = d.slice(2);
+    if (rest.length <= 4) return `(${ddd}) ${rest}`;
+    if (rest.length <= 8) return `(${ddd}) ${rest.slice(0, 4)}-${rest.slice(4)}`;
+    return `(${ddd}) ${rest.slice(0, 5)}-${rest.slice(5)}`;
+  }
+
   function isValidEmail(email) {
     const s = String(email || '').trim().toLowerCase();
     return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s);
@@ -860,7 +871,7 @@
     }
     if (!phoneOk) {
       checkoutContactValidated = false;
-      const msg = 'WhatsApp inválido. Informe DDD + número com 10 ou 11 dígitos (ex.: 11999999999).';
+      const msg = 'WhatsApp inválido. Informe DDD + número com 10 ou 11 dígitos (ex.: (11) 91234-5678).';
       setCheckoutFeedback('error', msg);
       phoneInput?.focus();
       return { ok: false, error: msg };
@@ -879,6 +890,9 @@
     if (!card) return;
 
     const session = getSessionUser() || {};
+    const initialEmail = session.email || state.subscription?.contact?.email || '';
+    const initialPhoneFormatted = formatPhoneBRInput(session.phone || state.subscription?.contact?.whatsapp || '');
+
     const box = document.createElement('div');
     box.id = 'checkout-contact-box';
     box.style.cssText =
@@ -894,11 +908,14 @@
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;">
         <div class="form-group" style="margin:0;">
           <label for="checkout-email" style="font-weight:700;color:#e2e8f0;">E-mail para avisos *</label>
-          <input id="checkout-email" type="email" placeholder="voce@exemplo.com" value="${escapeHtml(session.email || state.subscription?.contact?.email || '')}" />
+          <input id="checkout-email" type="email" placeholder="ex.: voce@dominio.com" value="${escapeHtml(initialEmail)}" />
         </div>
         <div class="form-group" style="margin:0;">
-          <label for="checkout-whatsapp" style="font-weight:700;color:#e2e8f0;">WhatsApp com DDD *</label>
-          <input id="checkout-whatsapp" type="tel" placeholder="11999999999" value="${escapeHtml(session.phone || state.subscription?.contact?.whatsapp || '')}" />
+          <label for="checkout-whatsapp" style="font-weight:700;color:#e2e8f0;">WhatsApp (DDD + número) *</label>
+          <div style="display:flex;align-items:center;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(2,6,23,0.55);overflow:hidden;">
+            <span style="padding:9px 10px;font-size:0.84rem;font-weight:700;color:#93c5fd;background:rgba(56,189,248,0.12);border-right:1px solid rgba(148,163,184,0.25);user-select:none;">(DDD)</span>
+            <input id="checkout-whatsapp" type="tel" inputmode="numeric" placeholder="9XXXX-XXXX" value="${escapeHtml(initialPhoneFormatted)}" style="border:none;background:transparent;flex:1;padding:9px 10px;color:#f8fafc;outline:none;" />
+          </div>
         </div>
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;">
@@ -911,13 +928,20 @@
     if (statusCard) card.insertBefore(box, statusCard);
     else card.appendChild(box);
 
-    const onInputChange = () => {
+    const emailInput = document.getElementById('checkout-email');
+    const phoneInput = document.getElementById('checkout-whatsapp');
+
+    emailInput?.addEventListener('input', () => {
       checkoutContactValidated = false;
       resolveCheckoutContact({ markValidated: false });
-    };
+    });
 
-    document.getElementById('checkout-email')?.addEventListener('input', onInputChange);
-    document.getElementById('checkout-whatsapp')?.addEventListener('input', onInputChange);
+    phoneInput?.addEventListener('input', (e) => {
+      const formatted = formatPhoneBRInput(e.target.value);
+      if (e.target.value !== formatted) e.target.value = formatted;
+      checkoutContactValidated = false;
+      resolveCheckoutContact({ markValidated: false });
+    });
 
     document.getElementById('validate-checkout-contact-btn')?.addEventListener('click', () => {
       const res = resolveCheckoutContact({ markValidated: true });

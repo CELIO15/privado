@@ -39,6 +39,7 @@
   let lastReceiptSignature = '';
   let lastReceiptTimestamp = 0;
   let pendingCheckoutPlanKey = null;
+  let isScanningReceipt = false;
 
   const defaultState = () => ({
     transactions: [],
@@ -973,6 +974,68 @@
     return created;
   }
 
+  async function processReceiptFile(file) {
+    const input = document.getElementById('receipt-file-input');
+    if (!file) {
+      notifyUser('Selecione uma imagem ou PDF de comprovante.', 3000);
+      return;
+    }
+    if (isScanningReceipt) return;
+
+    isScanningReceipt = true;
+    const scanBtn = document.getElementById('scan-receipt-btn');
+    if (scanBtn) scanBtn.disabled = true;
+
+    try {
+      notifyUser('Escaneando e enviando comprovante...', 0);
+      const tesseract = typeof window.ensureTesseractLoaded === 'function' ? await window.ensureTesseractLoaded() : null;
+      if (!tesseract || !String(file.type || '').startsWith('image/')) {
+        notifyUser('OCR indisponível para este arquivo; lance manualmente.', 4000);
+        return;
+      }
+
+      const preparedFile = await shrinkImageLeve(file);
+      const res = await tesseract.recognize(preparedFile, 'por');
+      const text = res?.data?.text || '';
+      const val = extractPaidValueFromReceiptText(text);
+      if (!val) {
+        notifyUser('Não foi possível identificar o valor no comprovante.', 3500);
+        return;
+      }
+
+      const type = document.getElementById('type')?.value || 'expense';
+      const category = detectCategoryFromText(text, type);
+      const totalInstallments = detectInstallmentsFromText(text);
+      const description =
+        String(file.name || 'Comprovante')
+          .replace(/\.[^.]+$/, '')
+          .replace(/[_-]+/g, ' ')
+          .trim()
+          .slice(0, 40) || 'Comprovante';
+      const date = document.getElementById('date')?.value || todayISO();
+
+      const created = addTransaction({
+        description,
+        amount: val,
+        type,
+        category,
+        date,
+        totalInstallments,
+        isPaid: true
+      });
+
+      if (input) input.value = '';
+      if (created.length) {
+        notifyUser(`Comprovante lançado: ${description} (${formatBRL(val)}).`, 4000);
+      }
+    } catch (_) {
+      notifyUser('Falha ao ler o comprovante.', 3500);
+    } finally {
+      isScanningReceipt = false;
+      if (scanBtn) scanBtn.disabled = false;
+    }
+  }
+
   function stopVoiceRecognition() {
     if (activeRecognition) {
       try { activeRecognition.stop(); } catch (_) {}
@@ -1205,54 +1268,15 @@
       await activatePlanFlow(getSelectedHtmlPlanKey(), 'card');
     });
 
+    const receiptInput = document.getElementById('receipt-file-input');
+    receiptInput?.addEventListener('change', async (e) => {
+      const file = e.target?.files?.[0];
+      if (file) await processReceiptFile(file);
+    });
+
     document.getElementById('scan-receipt-btn')?.addEventListener('click', async () => {
-      const input = document.getElementById('receipt-file-input');
-      const file = input && input.files && input.files[0];
-      if (!file) {
-        notifyUser('Selecione uma imagem ou PDF de comprovante.', 3000);
-        return;
-      }
-
-      notifyUser('Escaneando e enviando comprovante...', 0);
-      const tesseract = typeof window.ensureTesseractLoaded === 'function' ? await window.ensureTesseractLoaded() : null;
-      if (!tesseract || !file.type.startsWith('image/')) {
-        notifyUser('OCR indisponível para este arquivo; lance manualmente.', 4000);
-        return;
-      }
-
-      try {
-        const preparedFile = await shrinkImageLeve(file);
-        const res = await tesseract.recognize(preparedFile, 'por');
-        const text = res?.data?.text || '';
-        const val = extractPaidValueFromReceiptText(text);
-        if (!val) {
-          notifyUser('Não foi possível identificar o valor no comprovante.', 3500);
-          return;
-        }
-
-        const type = document.getElementById('type')?.value || 'expense';
-        const category = detectCategoryFromText(text, type);
-        const totalInstallments = detectInstallmentsFromText(text);
-        const description = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 40) || 'Comprovante';
-        const date = document.getElementById('date')?.value || todayISO();
-
-        const created = addTransaction({
-          description,
-          amount: val,
-          type,
-          category,
-          date,
-          totalInstallments,
-          isPaid: true
-        });
-
-        if (input) input.value = '';
-        if (created.length) {
-          notifyUser(`Comprovante lançado: ${description} (${formatBRL(val)}).`, 4000);
-        }
-      } catch (_) {
-        notifyUser('Falha ao ler o comprovante.', 3500);
-      }
+      const file = receiptInput?.files?.[0];
+      await processReceiptFile(file);
     });
   }
 

@@ -65,6 +65,7 @@
     filterStartDate: '',
     filterEndDate: '',
     subscription: null,
+    lastNotificationDispatch: null,
     lgpdConsentLog: [],
     isRecording: false
   });
@@ -486,7 +487,38 @@
     `;
   }
 
+  function renderHomeSubscriptionAlert() {
+    const banner = document.getElementById('home-subscription-banner');
+    const badgeEl = document.getElementById('home-sub-badge');
+    const textEl = document.getElementById('home-sub-text');
+    const infoEl = document.getElementById('home-sub-dispatch-info');
+    if (!banner || !badgeEl || !textEl) return;
+
+    const meta = getSubscriptionAlertMeta(state.subscription);
+    const palette = {
+      info: { border: 'rgba(56,189,248,0.4)', bg: 'rgba(14,165,233,0.12)', badge: '#38bdf8' },
+      ok: { border: 'rgba(52,211,153,0.4)', bg: 'rgba(16,185,129,0.12)', badge: '#34d399' },
+      warn: { border: 'rgba(251,191,36,0.5)', bg: 'rgba(245,158,11,0.16)', badge: '#fbbf24' },
+      danger: { border: 'rgba(248,113,113,0.5)', bg: 'rgba(239,68,68,0.16)', badge: '#f87171' },
+      muted: { border: 'rgba(148,163,184,0.35)', bg: 'rgba(148,163,184,0.12)', badge: '#94a3b8' }
+    }[meta.tone] || { border: 'rgba(56,189,248,0.4)', bg: 'rgba(14,165,233,0.12)', badge: '#38bdf8' };
+
+    banner.style.borderColor = palette.border;
+    banner.style.background = palette.bg;
+    badgeEl.style.background = palette.badge;
+    badgeEl.textContent = meta.badge;
+    textEl.textContent = meta.message;
+
+    if (infoEl) {
+      const dispatchSummary = state.lastNotificationDispatch?.channelsSummary;
+      const contact = state.subscription?.contact;
+      const contactPart = contact ? `Destino: ${maskPhoneForUI(contact.whatsapp)} / ${maskEmailForUI(contact.email)}` : 'Sem contato ativado ainda.';
+      infoEl.textContent = dispatchSummary ? `${contactPart} • ${dispatchSummary}` : contactPart;
+    }
+  }
+
   function renderDashboard() {
+    renderHomeSubscriptionAlert();
     const { income, expense, investment, balance, referenceIncome } = computeSummary();
     const mask = (v) => (state.hideBalance ? 'R$ ••••' : formatBRL(v));
 
@@ -1192,9 +1224,14 @@
           lgpd: record.lgpd
         })
       });
-      return { synced: res.ok };
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.dispatch) {
+        state.lastNotificationDispatch = data.dispatch;
+        saveState();
+      }
+      return { synced: res.ok, dispatch: data?.dispatch || null };
     } catch (_) {
-      return { synced: false };
+      return { synced: false, dispatch: null };
     }
   }
 
@@ -1307,9 +1344,11 @@
 
     const optedOut = Boolean(sub.notifications && sub.notifications.optedOut);
     const isPendingPix = sub.status === 'pending_pix_confirmation';
+    const dispatchText = state.lastNotificationDispatch?.channelsSummary ? ` • ${state.lastNotificationDispatch.channelsSummary}` : '';
+
     statusCard.innerHTML = `
       <div style="border:1px solid rgba(148,163,184,0.2);border-radius:10px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:0.8rem;">
-        <span><strong>${escapeHtml(sub.planLabel)}</strong> (${sub.paymentMethod === 'pix' ? 'Pix' : 'Cartão'} • ${isPendingPix ? 'Aguardando confirmação' : 'Ativo'}) • ${maskPhoneForUI(sub.contact?.whatsapp)} / ${maskEmailForUI(sub.contact?.email)}</span>
+        <span><strong>${escapeHtml(sub.planLabel)}</strong> (${sub.paymentMethod === 'pix' ? 'Pix' : 'Cartão'} • ${isPendingPix ? 'Aguardando confirmação' : 'Ativo'}) • ${maskPhoneForUI(sub.contact?.whatsapp)} / ${maskEmailForUI(sub.contact?.email)}${escapeHtml(dispatchText)}</span>
         <div style="display:flex;gap:10px;align-items:center;">
           ${isPendingPix ? '<button type="button" id="confirm-pix-paid-btn" class="btn-primary" style="padding:4px 10px;font-size:0.76rem;">Confirmar pagamento PIX</button>' : ''}
           ${!optedOut ? '<button type="button" id="revoke-lgpd-consent-btn" style="background:transparent;border:none;color:#fbbf24;text-decoration:underline;cursor:pointer;">Revogar avisos</button>' : ''}
@@ -1330,7 +1369,7 @@
         sub.status = 'active';
         saveState();
       }
-      renderSubscriptionsSection();
+      renderAll();
       notifyUser(`Pagamento PIX confirmado para ${sub.planLabel}!`, 3500);
     });
 
@@ -1338,15 +1377,16 @@
       sub.notifications = { whatsappEnabled: false, emailEnabled: false, optedOut: true, optedOutAt: new Date().toISOString() };
       recordLgpdConsent({ action: 'consent_revoked_opt_out', email: sub.contact?.email, phone: sub.contact?.whatsapp, planId: sub.planId });
       saveState();
-      renderSubscriptionsSection();
+      renderAll();
       notifyUser('Alertas desativados localmente conforme LGPD.', 3000);
     });
 
     document.getElementById('erase-local-sub-btn')?.addEventListener('click', () => {
       state.subscription = null;
+      state.lastNotificationDispatch = null;
       state.lgpdConsentLog = [];
       saveState();
-      renderSubscriptionsSection();
+      renderAll();
       notifyUser('Dados locais da assinatura removidos.', 2500);
     });
   }
@@ -1385,12 +1425,13 @@
       saveState();
     }
 
-    renderSubscriptionsSection();
+    renderAll();
+    const summary = sync.dispatch?.channelsSummary ? ` (${sync.dispatch.channelsSummary})` : '';
     notifyUser(
       isPendingPix
         ? `Chave PIX copiada para ${record.planLabel}. Confirme o pagamento para ativar.`
-        : `${record.planLabel} ativado! Alerta em ${formatDateBR(record.alertDate)}.`,
-      4000
+        : `${record.planLabel} ativado! Alerta em ${formatDateBR(record.alertDate)}${summary}.`,
+      4500
     );
   }
 
@@ -1823,6 +1864,10 @@
       btn.addEventListener('click', () => {
         if (btn.dataset.section) switchSection(btn.dataset.section);
       });
+    });
+
+    document.getElementById('home-sub-action-btn')?.addEventListener('click', () => {
+      switchSection('plans-section');
     });
 
     document.getElementById('show-register-btn')?.addEventListener('click', () => {

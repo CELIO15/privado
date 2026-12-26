@@ -882,6 +882,49 @@
     return { ok: true, email: cleanEmail, phone: cleanPhone };
   }
 
+  function attachGhostPlaceholder(input, ghostText) {
+    if (!input || !input.parentElement) return;
+    const parent = input.parentElement;
+    parent.style.position = parent.style.position || 'relative';
+
+    let ghost = parent.querySelector(`[data-ghost-for="${input.id}"]`);
+    if (!ghost) {
+      ghost = document.createElement('span');
+      ghost.setAttribute('data-ghost-for', input.id);
+      ghost.textContent = ghostText;
+      ghost.setAttribute('aria-hidden', 'true');
+      ghost.style.cssText = [
+        'position:absolute',
+        'left:12px',
+        'top:50%',
+        'transform:translateY(-50%)',
+        'color:rgba(148,163,184,0.52)',
+        'font-size:0.88rem',
+        'pointer-events:none',
+        'user-select:none',
+        'white-space:nowrap',
+        'transition:opacity 0.1s ease'
+      ].join(';');
+      parent.appendChild(ghost);
+    }
+
+    const syncGhost = () => {
+      const hasVal = String(input.value || '').trim().length > 0;
+      ghost.style.opacity = hasVal ? '0' : '1';
+    };
+
+    input.removeAttribute('placeholder');
+    syncGhost();
+
+    input.addEventListener('focus', syncGhost);
+    input.addEventListener('input', syncGhost);
+    input.addEventListener('blur', syncGhost);
+    input.addEventListener('keydown', () => {
+      ghost.style.opacity = '0';
+      requestAnimationFrame(syncGhost);
+    });
+  }
+
   function ensureCheckoutContactInputs() {
     const plansSection = document.getElementById('plans-section');
     if (!plansSection || document.getElementById('checkout-contact-box')) return;
@@ -908,13 +951,17 @@
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;">
         <div class="form-group" style="margin:0;">
           <label for="checkout-email" style="font-weight:700;color:#e2e8f0;">E-mail para avisos *</label>
-          <input id="checkout-email" type="email" placeholder="ex.: voce@dominio.com" value="${escapeHtml(initialEmail)}" />
+          <div style="position:relative;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(2,6,23,0.55);overflow:hidden;">
+            <input id="checkout-email" type="email" autocomplete="email" value="${escapeHtml(initialEmail)}" style="width:100%;border:none;background:transparent;padding:9px 12px;color:#f8fafc;outline:none;" />
+          </div>
         </div>
         <div class="form-group" style="margin:0;">
           <label for="checkout-whatsapp" style="font-weight:700;color:#e2e8f0;">WhatsApp (DDD + número) *</label>
           <div style="display:flex;align-items:center;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(2,6,23,0.55);overflow:hidden;">
             <span style="padding:9px 10px;font-size:0.84rem;font-weight:700;color:#93c5fd;background:rgba(56,189,248,0.12);border-right:1px solid rgba(148,163,184,0.25);user-select:none;">(DDD)</span>
-            <input id="checkout-whatsapp" type="tel" inputmode="numeric" placeholder="9XXXX-XXXX" value="${escapeHtml(initialPhoneFormatted)}" style="border:none;background:transparent;flex:1;padding:9px 10px;color:#f8fafc;outline:none;" />
+            <div style="position:relative;flex:1;display:flex;align-items:center;">
+              <input id="checkout-whatsapp" type="tel" inputmode="numeric" autocomplete="tel-national" value="${escapeHtml(initialPhoneFormatted)}" style="width:100%;border:none;background:transparent;padding:9px 12px;color:#f8fafc;outline:none;" />
+            </div>
           </div>
         </div>
       </div>
@@ -930,6 +977,9 @@
 
     const emailInput = document.getElementById('checkout-email');
     const phoneInput = document.getElementById('checkout-whatsapp');
+
+    attachGhostPlaceholder(emailInput, 'ex.: voce@dominio.com');
+    attachGhostPlaceholder(phoneInput, 'ex.: 12345-6789');
 
     emailInput?.addEventListener('input', () => {
       checkoutContactValidated = false;

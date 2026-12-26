@@ -50,6 +50,7 @@
   let lastReceiptTimestamp = 0;
   let pendingCheckoutPlanKey = null;
   let isScanningReceipt = false;
+  let checkoutContactValidated = false;
 
   const defaultState = () => ({
     transactions: [],
@@ -809,13 +810,34 @@
     return resolvePlanKey(checked ? checked.value : pendingCheckoutPlanKey || 'trial_7d');
   }
 
-  function resolveCheckoutContact() {
+  function setCheckoutFeedback(type, text) {
+    const feedback = document.getElementById('checkout-contact-feedback');
+    const emailInput = document.getElementById('checkout-email');
+    const phoneInput = document.getElementById('checkout-whatsapp');
+
+    const borderColor =
+      type === 'ok' ? 'rgba(52,211,153,0.65)' : type === 'error' ? 'rgba(248,113,113,0.85)' : 'rgba(148,163,184,0.35)';
+
+    if (emailInput) emailInput.style.borderColor = type === 'ok' ? '#34d399' : type === 'error' ? '#f87171' : '';
+    if (phoneInput) phoneInput.style.borderColor = type === 'ok' ? '#34d399' : type === 'error' ? '#f87171' : '';
+
+    if (feedback) {
+      feedback.style.display = 'block';
+      feedback.style.borderColor = borderColor;
+      feedback.style.color = type === 'ok' ? '#6ee7b7' : type === 'error' ? '#fca5a5' : '#cbd5e1';
+      feedback.style.background =
+        type === 'ok' ? 'rgba(16,185,129,0.12)' : type === 'error' ? 'rgba(239,68,68,0.14)' : 'rgba(15,23,42,0.5)';
+      feedback.textContent = text;
+    }
+  }
+
+  function resolveCheckoutContact({ markValidated = false } = {}) {
     const session = getSessionUser() || {};
     const emailInput = document.getElementById('checkout-email') || document.getElementById('subscriber-email');
     const phoneInput = document.getElementById('checkout-whatsapp') || document.getElementById('subscriber-whatsapp');
 
-    const rawEmail = (emailInput && emailInput.value) || session.email || state.subscription?.contact?.email || '';
-    const rawPhone = (phoneInput && phoneInput.value) || session.phone || state.subscription?.contact?.whatsapp || '';
+    const rawEmail = emailInput ? emailInput.value : session.email || state.subscription?.contact?.email || '';
+    const rawPhone = phoneInput ? phoneInput.value : session.phone || state.subscription?.contact?.whatsapp || '';
 
     const cleanEmail = String(rawEmail || '').trim().toLowerCase();
     const cleanPhone = normalizePhoneBR(rawPhone);
@@ -824,18 +846,28 @@
     const phoneOk = isValidPhoneBR(cleanPhone);
 
     if (!emailOk && !phoneOk) {
-      return {
-        ok: false,
-        error: 'Informe um e-mail válido e um WhatsApp com DDD (10 ou 11 dígitos) para receber avisos.'
-      };
+      checkoutContactValidated = false;
+      const msg = 'E-mail inválido e WhatsApp inválido. Digite um e-mail válido e DDD + número (10 ou 11 dígitos).';
+      setCheckoutFeedback('error', msg);
+      return { ok: false, error: msg };
     }
     if (!emailOk) {
-      return { ok: false, error: 'Informe um e-mail válido para ativar o plano.' };
+      checkoutContactValidated = false;
+      const msg = 'E-mail inválido. Verifique o formato (ex.: voce@dominio.com).';
+      setCheckoutFeedback('error', msg);
+      emailInput?.focus();
+      return { ok: false, error: msg };
     }
     if (!phoneOk) {
-      return { ok: false, error: 'Informe um WhatsApp válido com DDD (10 ou 11 dígitos).' };
+      checkoutContactValidated = false;
+      const msg = 'WhatsApp inválido. Informe DDD + número com 10 ou 11 dígitos (ex.: 11999999999).';
+      setCheckoutFeedback('error', msg);
+      phoneInput?.focus();
+      return { ok: false, error: msg };
     }
 
+    if (markValidated) checkoutContactValidated = true;
+    setCheckoutFeedback('ok', `Contato validado: ${maskEmailForUI(cleanEmail)} • ${maskPhoneForUI(cleanPhone)}. Pronto para adquirir/ativar.`);
     return { ok: true, email: cleanEmail, phone: cleanPhone };
   }
 
@@ -849,21 +881,54 @@
     const session = getSessionUser() || {};
     const box = document.createElement('div');
     box.id = 'checkout-contact-box';
-    box.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin:12px 0;';
+    box.style.cssText =
+      'border:1px solid rgba(56,189,248,0.45);background:linear-gradient(135deg,rgba(14,165,233,0.12),rgba(15,23,42,0.75));border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 0 0 1px rgba(56,189,248,0.12);';
     box.innerHTML = `
-      <div class="form-group" style="margin:0;">
-        <label for="checkout-email">E-mail para avisos</label>
-        <input id="checkout-email" type="email" placeholder="voce@exemplo.com" value="${escapeHtml(session.email || state.subscription?.contact?.email || '')}" />
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <div>
+          <strong style="font-size:0.95rem;color:#f8fafc;">Confirmação de Contato para Avisos e Assinatura</strong>
+          <div style="font-size:0.78rem;color:#cbd5e1;">Obrigatório para alertas de vencimento, recibo e LGPD.</div>
+        </div>
+        <span style="font-size:0.72rem;font-weight:700;padding:3px 9px;border-radius:999px;background:#38bdf8;color:#0f172a;">Etapa obrigatória</span>
       </div>
-      <div class="form-group" style="margin:0;">
-        <label for="checkout-whatsapp">WhatsApp (com DDD)</label>
-        <input id="checkout-whatsapp" type="tel" placeholder="11999999999" value="${escapeHtml(session.phone || state.subscription?.contact?.whatsapp || '')}" />
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;">
+        <div class="form-group" style="margin:0;">
+          <label for="checkout-email" style="font-weight:700;color:#e2e8f0;">E-mail para avisos *</label>
+          <input id="checkout-email" type="email" placeholder="voce@exemplo.com" value="${escapeHtml(session.email || state.subscription?.contact?.email || '')}" />
+        </div>
+        <div class="form-group" style="margin:0;">
+          <label for="checkout-whatsapp" style="font-weight:700;color:#e2e8f0;">WhatsApp com DDD *</label>
+          <input id="checkout-whatsapp" type="tel" placeholder="11999999999" value="${escapeHtml(session.phone || state.subscription?.contact?.whatsapp || '')}" />
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;">
+        <div id="checkout-contact-feedback" style="display:none;flex:1;min-width:220px;border:1px solid rgba(148,163,184,0.35);border-radius:8px;padding:8px 10px;font-size:0.8rem;font-weight:600;"></div>
+        <button type="button" id="validate-checkout-contact-btn" class="btn-primary" style="padding:8px 14px;font-size:0.82rem;white-space:nowrap;">Validar contato</button>
       </div>
     `;
 
     const statusCard = document.getElementById('subscription-status-card');
     if (statusCard) card.insertBefore(box, statusCard);
     else card.appendChild(box);
+
+    const onInputChange = () => {
+      checkoutContactValidated = false;
+      resolveCheckoutContact({ markValidated: false });
+    };
+
+    document.getElementById('checkout-email')?.addEventListener('input', onInputChange);
+    document.getElementById('checkout-whatsapp')?.addEventListener('input', onInputChange);
+
+    document.getElementById('validate-checkout-contact-btn')?.addEventListener('click', () => {
+      const res = resolveCheckoutContact({ markValidated: true });
+      if (!res.ok) {
+        notifyUser(res.error, 3500);
+        return;
+      }
+      const curSession = getSessionUser() || {};
+      setSessionUser({ ...curSession, email: res.email, phone: res.phone });
+      notifyUser('Contato validado com sucesso!', 2500);
+    });
   }
 
   function recordLgpdConsent({ action, channel, email, phone, planId, notes }) {
@@ -1106,7 +1171,7 @@
   }
 
   async function activatePlanFlow(planKey, paymentMethod, options = {}) {
-    const contact = resolveCheckoutContact();
+    const contact = resolveCheckoutContact({ markValidated: true });
     if (!contact.ok) {
       notifyUser(contact.error, 4000);
       return;
@@ -1699,6 +1764,11 @@
     });
 
     document.getElementById('copy-pix-btn')?.addEventListener('click', async () => {
+      const res = resolveCheckoutContact({ markValidated: true });
+      if (!res.ok) {
+        notifyUser(res.error, 4000);
+        return;
+      }
       const pixVal = document.getElementById('pix-key-input')?.value || '';
       try {
         await navigator.clipboard.writeText(pixVal);

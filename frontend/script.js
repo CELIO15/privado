@@ -83,6 +83,12 @@
     return base.toISOString().slice(0, 10);
   }
 
+  function diffDaysISO(fromISO, toISO) {
+    const a = new Date(`${String(fromISO || todayISO()).slice(0, 10)}T12:00:00`);
+    const b = new Date(`${String(toISO || todayISO()).slice(0, 10)}T12:00:00`);
+    return Math.round((b.getTime() - a.getTime()) / 86400000);
+  }
+
   function formatBRL(value) {
     return (Number(value) || 0).toLocaleString('pt-BR', {
       style: 'currency',
@@ -868,21 +874,89 @@
     }
   }
 
+  function getSubscriptionAlertMeta(sub) {
+    if (!sub) {
+      return {
+        tone: 'info',
+        badge: 'Teste disponível',
+        message: 'Teste grátis de 7 dias disponível para ativação.'
+      };
+    }
+
+    const optedOut = Boolean(sub.notifications && sub.notifications.optedOut);
+    const today = todayISO();
+    const daysToExp = diffDaysISO(today, sub.expirationDate);
+    const daysToAlert = diffDaysISO(today, sub.alertDate);
+
+    if (daysToExp < 0) {
+      return {
+        tone: 'danger',
+        badge: 'Vencido',
+        message: `${sub.planLabel} venceu em ${formatDateBR(sub.expirationDate)}. Renove ou faça upgrade para continuar.`
+      };
+    }
+
+    if (optedOut) {
+      return {
+        tone: 'muted',
+        badge: 'Avisos pausados',
+        message: `${sub.planLabel} • Vence em ${formatDateBR(sub.expirationDate)} (${Math.max(0, daysToExp)}d) • Avisos LGPD revogados.`
+      };
+    }
+
+    if (daysToAlert <= 0) {
+      return {
+        tone: 'warn',
+        badge: 'Alerta de vencimento',
+        message: `Atenção: seu ${sub.planLabel} vence em ${daysToExp} dia(s) (${formatDateBR(sub.expirationDate)}).`
+      };
+    }
+
+    return {
+      tone: 'ok',
+      badge: 'Ativo',
+      message: `${sub.planLabel} ativo • Vencimento em ${formatDateBR(sub.expirationDate)} • Alerta em ${formatDateBR(sub.alertDate)}.`
+    };
+  }
+
   function renderSubscriptionsSection() {
     const banner = document.getElementById('trial-status-text');
     const sub = state.subscription;
+    const alertMeta = getSubscriptionAlertMeta(sub);
+
     if (banner) {
-      if (!sub) {
-        banner.textContent = 'Teste grátis de 7 dias disponível para ativação.';
-      } else if (sub.notifications && sub.notifications.optedOut) {
-        banner.textContent = `${sub.planLabel} — avisos LGPD revogados.`;
-      } else {
-        banner.textContent = `${sub.planLabel} ativo • Vencimento em ${formatDateBR(sub.expirationDate)} • Alerta em ${formatDateBR(sub.alertDate)}.`;
-      }
+      banner.textContent = alertMeta.message;
     }
 
     const plansSection = document.getElementById('plans-section');
     if (!plansSection) return;
+
+    const toneColors = {
+      info: { border: 'rgba(56,189,248,0.35)', bg: 'rgba(14,165,233,0.10)', badge: '#38bdf8' },
+      ok: { border: 'rgba(52,211,153,0.35)', bg: 'rgba(16,185,129,0.10)', badge: '#34d399' },
+      warn: { border: 'rgba(251,191,36,0.45)', bg: 'rgba(245,158,11,0.14)', badge: '#fbbf24' },
+      danger: { border: 'rgba(248,113,113,0.45)', bg: 'rgba(239,68,68,0.14)', badge: '#f87171' },
+      muted: { border: 'rgba(148,163,184,0.3)', bg: 'rgba(148,163,184,0.10)', badge: '#94a3b8' }
+    };
+    const palette = toneColors[alertMeta.tone] || toneColors.info;
+
+    let alertBox = document.getElementById('subscription-alert-banner');
+    if (!alertBox) {
+      alertBox = document.createElement('div');
+      alertBox.id = 'subscription-alert-banner';
+      alertBox.style.marginBottom = '12px';
+      const card = plansSection.querySelector('.card');
+      if (card) card.prepend(alertBox);
+    }
+
+    alertBox.innerHTML = `
+      <div style="border:1px solid ${palette.border};background:${palette.bg};border-radius:10px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:0.84rem;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span style="padding:2px 8px;border-radius:999px;font-size:0.74rem;font-weight:700;color:#0f172a;background:${palette.badge};">${escapeHtml(alertMeta.badge)}</span>
+          <span>${escapeHtml(alertMeta.message)}</span>
+        </div>
+      </div>
+    `;
 
     let statusCard = document.getElementById('subscription-status-card');
     if (!statusCard) {

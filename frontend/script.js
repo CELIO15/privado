@@ -263,13 +263,33 @@
   }
 
   function normalizeGoal(goal) {
+    const mode = ['manual', 'balance', 'income'].includes(goal.linkMode) ? goal.linkMode : 'manual';
     return {
       id: goal.id || `goal_${Date.now()}`,
       name: goal.name || goal.title || 'Meta',
-      targetAmount: Number(goal.targetAmount ?? goal.target ?? 0) || 0,
-      savedAmount: Number(goal.savedAmount || 0) || 0,
-      linkMode: goal.linkMode || 'manual'
+      targetAmount: Math.max(0, Number(goal.targetAmount ?? goal.target ?? 0) || 0),
+      savedAmount: Math.max(0, Number(goal.savedAmount || 0) || 0),
+      linkMode: mode
     };
+  }
+
+  function ensureGoalLinkSelect() {
+    const form = document.getElementById('goal-form');
+    if (!form || document.getElementById('goal-link-mode')) return;
+
+    const submitBtn = form.querySelector('button[type="submit"]');
+    const group = document.createElement('div');
+    group.className = 'form-group';
+    group.innerHTML = `
+      <label for="goal-link-mode">Origem do Progresso</label>
+      <select id="goal-link-mode">
+        <option value="manual">Manual (aportes)</option>
+        <option value="balance">Saldo Atual</option>
+        <option value="income">Entradas Totais</option>
+      </select>
+    `;
+    if (submitBtn) form.insertBefore(group, submitBtn);
+    else form.appendChild(group);
   }
 
   function renderBalanceEvolutionChart() {
@@ -468,53 +488,128 @@
     });
   }
 
+  function groupInstallments() {
+    const groups = new Map();
+    for (const tx of state.transactions || []) {
+      const total = Number(tx.totalInstallments) || 0;
+      if (total <= 1) continue;
+      const key = tx.installmentGroupId || `${tx.description}__${total}__${tx.type}`;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          description: tx.description || 'Compra parcelada',
+          category: tx.category || 'Outros',
+          type: tx.type || 'expense',
+          totalInstallments: total,
+          items: []
+        });
+      }
+      groups.get(key).items.push(tx);
+    }
+
+    return [...groups.values()].map((g) => {
+      g.items.sort((a, b) => (Number(a.installmentNumber) || 0) - (Number(b.installmentNumber) || 0) || String(a.date || '').localeCompare(String(b.date || '')));
+      const totalAmount = g.items.reduce((s, it) => s + (Number(it.amount) || 0), 0);
+      const paidItems = g.items.filter((it) => Boolean(it.isPaid));
+      const pendingItems = g.items.filter((it) => !Boolean(it.isPaid));
+      const paidAmount = paidItems.reduce((s, it) => s + (Number(it.amount) || 0), 0);
+      const remainingAmount = Math.max(0, totalAmount - paidAmount);
+      const nextPending = pendingItems[0] || null;
+      const lastPaid = paidItems.length ? paidItems[paidItems.length - 1] : null;
+      const progressPct = g.items.length ? Math.round((paidItems.length / g.items.length) * 100) : 0;
+
+      return {
+        ...g,
+        totalAmount: Number(totalAmount.toFixed(2)),
+        paidAmount: Number(paidAmount.toFixed(2)),
+        remainingAmount: Number(remainingAmount.toFixed(2)),
+        paidCount: paidItems.length,
+        remainingCount: pendingItems.length,
+        nextPending,
+        lastPaid,
+        progressPct
+      };
+    });
+  }
+
   function renderInstallments() {
     const listEl = document.getElementById('installments-list');
     if (!listEl) return;
 
-    const items = (state.transactions || [])
-      .filter((tx) => Number(tx.totalInstallments) > 1)
-      .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
-
-    if (!items.length) {
+    const groups = groupInstallments();
+    if (!groups.length) {
       listEl.innerHTML = '<p style="color:var(--text-secondary);font-size:0.9rem;margin:0;">Nenhuma compra parcelada cadastrada.</p>';
       return;
     }
 
-    listEl.innerHTML = items
-      .map((tx) => {
-        const paid = Boolean(tx.isPaid);
-        const amt = state.hideBalance ? 'R$ ••••' : formatBRL(tx.amount);
+    const mask = (v) => (state.hideBalance ? 'R$ ••••' : formatBRL(v));
+
+    listEl.innerHTML = groups
+      .map((g) => {
+        const done = g.remainingCount === 0;
+        const statusColor = done ? '#34d399' : '#fbbf24';
+        const statusText = done ? 'Quitada' : `${g.remainingCount} restante(s)`;
+        const nextDue = g.nextPending ? `Próx. venc.: ${formatDateBR(g.nextPending.date)}` : 'Todas pagas';
+
         return `
-          <div class="card" style="margin:0;padding:14px;">
-            <div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:6px;">
-              <strong>${escapeHtml(tx.description)}</strong>
-              <span style="color:${paid ? '#34d399' : '#fbbf24'};font-size:0.82rem;">${paid ? 'Paga' : 'Pendente'}</span>
+          <div class="card" style="margin:0;padding:15px;display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+              <div>
+                <strong style="font-size:0.98rem;">${escapeHtml(g.description)}</strong>
+                <div style="font-size:0.78rem;color:var(--text-secondary);">${escapeHtml(g.category)} • ${g.paidCount}/${g.totalInstallments} pagas</div>
+              </div>
+              <span style="color:${statusColor};font-size:0.8rem;font-weight:700;white-space:nowrap;">${statusText}</span>
             </div>
-            <div style="font-size:0.85rem;color:var(--text-secondary);margin-bottom:10px;">
-              Parcela ${tx.installmentNumber || 1}/${tx.totalInstallments} • Venc.: ${formatDateBR(tx.date)} • <strong>${amt}</strong>
+
+            <div style="width:100%;height:7px;background:rgba(255,255,255,0.08);border-radius:999px;overflow:hidden;">
+              <div style="width:${g.progressPct}%;height:100%;background:${done ? '#10b981' : '#f59e0b'};transition:width 0.2s ease;"></div>
             </div>
-            <button type="button" class="toggle-installment-btn btn-secondary" data-tx-id="${escapeHtml(tx.id)}">
-              ${paid ? 'Desfazer' : 'Pagar 1 Parcela'}
-            </button>
+
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;font-size:0.8rem;color:var(--text-secondary);">
+              <div>Total<br><strong style="color:var(--text-primary);">${mask(g.totalAmount)}</strong></div>
+              <div>Pago<br><strong style="color:#34d399;">${mask(g.paidAmount)}</strong></div>
+              <div>Resta<br><strong style="color:#fbbf24;">${mask(g.remainingAmount)}</strong></div>
+            </div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px;">
+              <span style="font-size:0.78rem;color:var(--text-secondary);">${nextDue}</span>
+              <div style="display:flex;gap:6px;">
+                ${g.nextPending ? `<button type="button" class="pay-next-installment-btn btn-primary" data-tx-id="${escapeHtml(g.nextPending.id)}" style="padding:6px 11px;font-size:0.8rem;">Pagar 1 Parcela</button>` : ''}
+                ${g.lastPaid ? `<button type="button" class="undo-installment-btn btn-secondary" data-tx-id="${escapeHtml(g.lastPaid.id)}" style="padding:6px 10px;font-size:0.8rem;">Desfazer</button>` : ''}
+              </div>
+            </div>
           </div>
         `;
       })
       .join('');
 
-    listEl.querySelectorAll('.toggle-installment-btn').forEach((btn) => {
+    listEl.querySelectorAll('.pay-next-installment-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const tx = state.transactions.find((t) => t.id === btn.dataset.txId);
-        if (tx) {
-          tx.isPaid = !tx.isPaid;
-          saveState();
-          renderInstallments();
-        }
+        if (!tx) return;
+        tx.isPaid = true;
+        saveState();
+        renderInstallments();
+        renderTransactions();
+        notifyUser(`Parcela ${tx.installmentNumber}/${tx.totalInstallments} de "${tx.description}" marcada como paga.`, 2500);
+      });
+    });
+
+    listEl.querySelectorAll('.undo-installment-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tx = state.transactions.find((t) => t.id === btn.dataset.txId);
+        if (!tx) return;
+        tx.isPaid = false;
+        saveState();
+        renderInstallments();
+        renderTransactions();
+        notifyUser(`Parcela ${tx.installmentNumber}/${tx.totalInstallments} revertida para pendente.`, 2500);
       });
     });
   }
 
   function renderGoals() {
+    ensureGoalLinkSelect();
     const listEl = document.getElementById('goals-list');
     if (!listEl) return;
 
@@ -524,28 +619,86 @@
       return;
     }
 
+    const mask = (v) => (state.hideBalance ? 'R$ ••••' : formatBRL(v));
+    const modeLabel = { manual: 'Manual', balance: 'Saldo Atual', income: 'Entradas' };
+
     listEl.innerHTML = state.goals
-      .map((raw) => {
+      .map((raw, idx) => {
         const g = normalizeGoal(raw);
-        const target = Math.max(1, g.targetAmount);
-        const current = g.linkMode === 'balance' ? Math.max(0, balance) : g.linkMode === 'income' ? Math.max(0, referenceIncome) : g.savedAmount;
-        const pct = Math.min(100, Math.max(0, Math.round((current / target) * 100)));
+        const target = Math.max(0, g.targetAmount);
+        const current =
+          g.linkMode === 'balance'
+            ? Math.max(0, balance)
+            : g.linkMode === 'income'
+              ? Math.max(0, referenceIncome)
+              : g.savedAmount;
+        const pct = target > 0 ? Math.min(100, Math.max(0, Math.round((current / target) * 100))) : 0;
+        const remaining = Math.max(0, target - current);
+
         return `
-          <div class="card goal-card" style="margin:0;padding:14px 16px;">
-            <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+          <div class="card goal-card" style="margin:0;padding:14px 16px;display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
               <strong>${escapeHtml(g.name)}</strong>
-              <span style="font-size:0.85rem;color:var(--text-secondary);">${pct}%</span>
+              <span style="font-size:0.78rem;color:#93c5fd;font-weight:700;">${pct}% • ${modeLabel[g.linkMode]}</span>
             </div>
-            <div style="font-size:0.85rem;color:var(--text-secondary);margin-bottom:8px;">
-              ${state.hideBalance ? 'R$ ••••' : formatBRL(current)} de ${state.hideBalance ? 'R$ ••••' : formatBRL(target)}
+            <div style="font-size:0.84rem;color:var(--text-secondary);">
+              ${mask(current)} de ${target > 0 ? mask(target) : 'Sem alvo'} ${target > 0 ? `• Falta ${mask(remaining)}` : ''}
             </div>
             <div style="width:100%;height:8px;background:rgba(255,255,255,0.08);border-radius:999px;overflow:hidden;">
-              <div style="width:${pct}%;height:100%;background:#3b82f6;"></div>
+              <div style="width:${pct}%;height:100%;background:${pct >= 100 ? '#10b981' : '#3b82f6'};transition:width 0.2s ease;"></div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
+              ${g.linkMode === 'manual' ? `<button type="button" class="goal-add-btn btn-secondary" data-goal-idx="${idx}" style="padding:5px 10px;font-size:0.78rem;">+ Aportar</button>` : ''}
+              <button type="button" class="goal-edit-target-btn btn-secondary" data-goal-idx="${idx}" style="padding:5px 10px;font-size:0.78rem;">Editar alvo</button>
+              <button type="button" class="goal-delete-btn" data-goal-idx="${idx}" style="background:transparent;border:1px solid rgba(248,113,113,0.35);color:#f87171;padding:5px 10px;border-radius:6px;font-size:0.78rem;cursor:pointer;">Excluir</button>
             </div>
           </div>
         `;
       })
       .join('');
+
+    listEl.querySelectorAll('.goal-add-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.goalIdx);
+        const goal = state.goals[idx];
+        if (!goal) return;
+        const raw = window.prompt('Valor do aporte (R$):', '100');
+        const val = sanitizeReceiptAmount(parseCurrencyInput(raw));
+        if (!val) return;
+        const norm = normalizeGoal(goal);
+        state.goals[idx] = { ...norm, savedAmount: Number((norm.savedAmount + val).toFixed(2)) };
+        saveState();
+        renderGoals();
+        notifyUser(`Aporte de ${formatBRL(val)} registrado em "${norm.name}".`, 2500);
+      });
+    });
+
+    listEl.querySelectorAll('.goal-edit-target-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.goalIdx);
+        const goal = state.goals[idx];
+        if (!goal) return;
+        const norm = normalizeGoal(goal);
+        const raw = window.prompt('Novo valor alvo (R$):', String(norm.targetAmount || ''));
+        const val = sanitizeReceiptAmount(parseCurrencyInput(raw));
+        if (!val) return;
+        state.goals[idx] = { ...norm, targetAmount: val };
+        saveState();
+        renderGoals();
+        notifyUser(`Meta "${norm.name}" atualizada para ${formatBRL(val)}.`, 2500);
+      });
+    });
+
+    listEl.querySelectorAll('.goal-delete-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.goalIdx);
+        if (idx < 0 || idx >= state.goals.length) return;
+        state.goals.splice(idx, 1);
+        saveState();
+        renderGoals();
+        notifyUser('Meta removida.', 2500);
+      });
+    });
   }function resolvePlanKey(rawKey) {
     const k = String(rawKey || '').trim().toLowerCase();
     if (!k) return 'monthly';
@@ -954,11 +1107,13 @@
     const created = [];
 
     if (installments > 1) {
+      const groupId = `grp_${now}_${Math.random().toString(36).slice(2, 6)}`;
       const base = Number((cleanAmount / installments).toFixed(2));
       const diff = Number((cleanAmount - base * installments).toFixed(2));
       for (let i = 1; i <= installments; i++) {
         created.push({
           id: `tx_${now}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+          installmentGroupId: groupId,
           description: String(description || 'Lançamento').trim(),
           amount: i === installments ? Number((base + diff).toFixed(2)) : base,
           type,
@@ -1156,6 +1311,8 @@
   }
 
   function bindEvents() {
+    ensureGoalLinkSelect();
+
     document.querySelectorAll('.nav-item').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (btn.dataset.section) switchSection(btn.dataset.section);
@@ -1248,13 +1405,22 @@
       e.preventDefault();
       const name = (document.getElementById('goal-title')?.value || '').trim();
       const targetAmount = sanitizeReceiptAmount(document.getElementById('goal-target')?.value);
+      const linkMode = document.getElementById('goal-link-mode')?.value || 'manual';
       if (!name || !targetAmount) {
         notifyUser('Preencha nome e valor alvo da meta.', 3000);
         return;
       }
-      state.goals.push({ id: `goal_${Date.now()}`, name, targetAmount, savedAmount: 0, linkMode: 'manual' });
+      state.goals.push({
+        id: `goal_${Date.now()}`,
+        name,
+        targetAmount,
+        savedAmount: 0,
+        linkMode
+      });
       saveState();
       e.target.reset();
+      const modeSelect = document.getElementById('goal-link-mode');
+      if (modeSelect) modeSelect.value = 'manual';
       renderGoals();
       notifyUser('Meta salva.', 2500);
     });

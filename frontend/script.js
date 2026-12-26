@@ -412,6 +412,16 @@
       return;
     }
 
+    const trashIconSvg = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polyline points="3 6 5 6 21 6"></polyline>
+        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+        <path d="M10 11v6"></path>
+        <path d="M14 11v6"></path>
+        <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+      </svg>
+    `;
+
     tbody.innerHTML = filtered
       .map((tx) => {
         const isIncome = tx.type === 'income';
@@ -433,7 +443,14 @@
             <td>${typeLabel}</td>
             <td style="color:${color};font-weight:700;white-space:nowrap;">${amountText}</td>
             <td class="no-print">
-              <button type="button" class="delete-tx-btn" data-delete-id="${escapeHtml(tx.id)}" style="background:transparent;border:1px solid rgba(148,163,184,0.3);color:#f87171;padding:4px 9px;border-radius:6px;cursor:pointer;">Excluir</button>
+              <button
+                type="button"
+                class="delete-tx-btn"
+                data-delete-id="${escapeHtml(tx.id)}"
+                title="Excluir lançamento"
+                aria-label="Excluir lançamento"
+                style="background:transparent;border:none;color:#94a3b8;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:5px;border-radius:6px;"
+              >${trashIconSvg}</button>
             </td>
           </tr>
         `;

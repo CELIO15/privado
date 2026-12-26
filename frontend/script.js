@@ -120,7 +120,7 @@
   }
 
   function normalizePhoneBR(raw) {
-    const digits = String(raw || '').replace(/\D/g, '');
+    const digits = String(raw ?? '').replace(/\D/g, '');
     if (digits.length === 13 && digits.startsWith('55')) return digits.slice(2);
     if (digits.length === 12 && digits.startsWith('55')) return digits.slice(2);
     return digits;
@@ -138,7 +138,7 @@
   }
 
   function isValidEmail(email) {
-    const s = String(email || '').trim().toLowerCase();
+    const s = String(email ?? '').trim().toLowerCase();
     return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s);
   }
 
@@ -148,7 +148,7 @@
   }
 
   function maskEmailForUI(email) {
-    const s = String(email || '').trim();
+    const s = String(email ?? '').trim();
     const [user, domain] = s.split('@');
     if (!user || !domain) return '***';
     return `${user.slice(0, 2)}***@${domain}`;
@@ -162,7 +162,7 @@
 
   function parseCurrencyInput(raw) {
     if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
-    const cleaned = String(raw || '')
+    const cleaned = String(raw ?? '')
       .replace(/R\$/gi, '')
       .replace(/\s+/g, '')
       .replace(/\.(?=\d{3}(?:,|$))/g, '')
@@ -198,7 +198,7 @@
 
   function sanitizeLoadedState(loaded) {
     const merged = { ...defaultState(), ...(loaded || {}) };
-    const subEmail = String(merged.subscription?.contact?.email || '').trim().toLowerCase();
+    const subEmail = String(merged.subscription?.contact?.email ?? '').trim().toLowerCase();
     if (subEmail && EXAMPLE_EMAILS.has(subEmail)) {
       merged.subscription = {
         ...merged.subscription,
@@ -214,7 +214,7 @@
   function loadState() {
     try {
       const session = getSessionUser();
-      const key = session && session.email ? `${STORAGE_KEY}:${session.email.toLowerCase()}` : STORAGE_KEY;
+      const key = session && session.email ? `${STORAGE_KEY}:${String(session.email).toLowerCase()}` : STORAGE_KEY;
       const raw = localStorage.getItem(key) || localStorage.getItem(STORAGE_KEY);
       if (!raw) return defaultState();
       return sanitizeLoadedState(JSON.parse(raw));
@@ -241,12 +241,12 @@
         'position:fixed;right:18px;bottom:18px;z-index:9999;max-width:360px;padding:11px 15px;border-radius:10px;background:#0f172a;color:#f8fafc;border:1px solid rgba(148,163,184,0.35);box-shadow:0 10px 25px rgba(0,0,0,0.45);font-size:0.86rem;font-weight:600;display:none;';
       document.body.appendChild(toast);
     }
-    toast.textContent = String(message || '');
+    toast.textContent = String(message ?? '');
     toast.style.display = 'block';
 
     const statusEl = document.getElementById('voice-status');
-    if (statusEl && /ouvindo|microfone|voz|áudio|audio|falha|permissão|comprovante|enviado|lançado/i.test(message)) {
-      statusEl.textContent = String(message);
+    if (statusEl && /ouvindo|microfone|voz|áudio|audio|falha|permissão|comprovante|enviado|lançado/i.test(String(message ?? ''))) {
+      statusEl.textContent = String(message ?? '');
     }
 
     clearTimeout(notifyUser._timer);
@@ -859,7 +859,7 @@
       });
     });
   }function resolvePlanKey(rawKey) {
-    const k = String(rawKey || '').trim().toLowerCase();
+    const k = String(rawKey ?? '').trim().toLowerCase();
     if (!k) return 'monthly';
     if (PLAN_RULES[k]) return k;
     if (k.includes('trial') || k.includes('teste') || k.includes('7')) return 'trial_7d';
@@ -890,12 +890,12 @@
       feedback.style.color = type === 'ok' ? '#6ee7b7' : type === 'error' ? '#fca5a5' : '#cbd5e1';
       feedback.style.background =
         type === 'ok' ? 'rgba(16,185,129,0.12)' : type === 'error' ? 'rgba(239,68,68,0.14)' : 'rgba(15,23,42,0.5)';
-      feedback.textContent = text;
+      feedback.textContent = String(text ?? '');
     }
   }
 
   function isExampleLikeValue(val, kind) {
-    const s = String(val || '').trim().toLowerCase();
+    const s = String(val ?? '').trim().toLowerCase();
     if (!s) return false;
     if (EXAMPLE_EMAILS.has(s)) return true;
     if (s.startsWith('ex.:') || s.startsWith('exemplo') || s.includes('seu@') || s.includes('voce@dominio') || s.includes('@exemplo')) {
@@ -913,10 +913,10 @@
     const emailInput = document.getElementById('checkout-email') || document.getElementById('reg-email');
     const phoneInput = document.getElementById('checkout-whatsapp') || document.getElementById('reg-phone');
 
-    const rawEmail = emailInput ? emailInput.value : session.email || state.subscription?.contact?.email || '';
-    const rawPhone = phoneInput ? phoneInput.value : session.phone || state.subscription?.contact?.whatsapp || '';
+    const rawEmail = emailInput ? emailInput.value : session.email ?? state.subscription?.contact?.email ?? '';
+    const rawPhone = phoneInput ? phoneInput.value : session.phone ?? state.subscription?.contact?.whatsapp ?? '';
 
-    const cleanEmail = isExampleLikeValue(rawEmail, 'email') ? '' : String(rawEmail || '').trim().toLowerCase();
+    const cleanEmail = isExampleLikeValue(rawEmail, 'email') ? '' : String(rawEmail ?? '').trim().toLowerCase();
     const cleanPhone = isExampleLikeValue(rawPhone, 'phone') ? '' : normalizePhoneBR(rawPhone);
 
     const emailOk = isValidEmail(cleanEmail);
@@ -958,7 +958,7 @@
     const ghost = document.createElement('span');
     ghost.className = 'mf-ghost-example';
     ghost.setAttribute('data-ghost-for', input.id || kind);
-    ghost.textContent = ghostText;
+    ghost.textContent = String(ghostText ?? '');
     ghost.setAttribute('aria-hidden', 'true');
     ghost.style.cssText = [
       'position:absolute',
@@ -987,12 +987,12 @@
     };
 
     const syncGhost = () => {
-      const val = String(input.value || '');
+      const val = String(input.value ?? '');
       if (isExampleLikeValue(val, kind) && !input.dataset.userTyped) {
         input.value = '';
         input.defaultValue = '';
       }
-      const hasVal = String(input.value || '').trim().length > 0;
+      const hasVal = String(input.value ?? '').trim().length > 0;
       ghost.style.display = hasVal ? 'none' : 'inline';
       ghost.style.opacity = hasVal ? '0' : '1';
     };
@@ -1014,14 +1014,15 @@
       clearExampleOnEntry();
     });
     input.addEventListener('keydown', (e) => {
-      if (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Delete') {
+      const key = String(e.key ?? '');
+      if (key.length === 1 || key === 'Backspace' || key === 'Delete') {
         input.dataset.userTyped = '1';
         clearExampleOnEntry();
       }
     });
     input.addEventListener('input', () => {
       input.dataset.userTyped = '1';
-      const val = String(input.value || '');
+      const val = String(input.value ?? '');
       if (val.length > 0) {
         hideGhost();
       } else {
@@ -1030,13 +1031,13 @@
       }
     });
     input.addEventListener('change', () => {
-      if (String(input.value || '').trim().length > 0) {
+      if (String(input.value ?? '').trim().length > 0) {
         input.dataset.userTyped = '1';
         hideGhost();
       }
     });
     input.addEventListener('animationstart', (e) => {
-      if (e.animationName && e.animationName.includes('autofill')) {
+      if (e.animationName && String(e.animationName).includes('autofill')) {
         input.dataset.userTyped = '1';
         hideGhost();
       }
@@ -1069,9 +1070,9 @@
     if (!card) return;
 
     const session = getSessionUser() || {};
-    const rawInitialEmail = session.email || state.subscription?.contact?.email || '';
-    const rawInitialPhone = session.phone || state.subscription?.contact?.whatsapp || '';
-    const initialEmail = isExampleLikeValue(rawInitialEmail, 'email') ? '' : rawInitialEmail;
+    const rawInitialEmail = session.email ?? state.subscription?.contact?.email ?? '';
+    const rawInitialPhone = session.phone ?? state.subscription?.contact?.whatsapp ?? '';
+    const initialEmail = isExampleLikeValue(rawInitialEmail, 'email') ? '' : String(rawInitialEmail ?? '');
     const initialPhoneFormatted = isExampleLikeValue(rawInitialPhone, 'phone') ? '' : formatPhoneBRInput(rawInitialPhone);
 
     const box = document.createElement('div');
@@ -1128,8 +1129,10 @@
     });
 
     phoneInput?.addEventListener('input', (e) => {
-      const formatted = formatPhoneBRInput(e.target.value);
-      if (e.target.value !== formatted) e.target.value = formatted;
+      const target = e.target;
+      if (!target) return;
+      const formatted = formatPhoneBRInput(target.value);
+      if (target.value !== formatted) target.value = formatted;
       checkoutContactValidated = false;
       resolveCheckoutContact({ markValidated: false });
     });
@@ -1167,7 +1170,7 @@
     const startDate = todayISO();
     const expirationDate = addDaysISO(startDate, rule.durationDays);
     const alertDate = addDaysISO(startDate, rule.alertOnDay);
-    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanEmail = String(email ?? '').trim().toLowerCase();
     const cleanPhone = normalizePhoneBR(phone);
     const method = paymentMethod === 'pix' ? 'pix' : 'card';
 
@@ -1462,7 +1465,7 @@
   }
 
   function normalizeVoiceNumberWords(raw) {
-    let txt = String(raw || '').toLowerCase();
+    let txt = String(raw ?? '').toLowerCase();
     const units = {
       zero: 0, um: 1, uma: 1, dois: 2, duas: 2, três: 3, tres: 3,
       quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9,
@@ -1491,7 +1494,7 @@
     txt = txt.replace(
       /\b(?:(um|uma|dois|duas|três|tres|quatro|cinco|seis|sete|oito|nove|\d+)\s+)?mil\b/gi,
       (_, mult) => {
-        const m = mult ? (units[mult.toLowerCase()] ?? parseInt(mult, 10)) : 1;
+        const m = mult ? (units[String(mult).toLowerCase()] ?? parseInt(mult, 10)) : 1;
         return String((Number.isFinite(m) ? m : 1) * 1000);
       }
     );
@@ -1499,7 +1502,7 @@
     const tokens = Object.keys({ ...hundreds, ...tens, ...units }).join('|');
     const combo = new RegExp(`\\b(?:${tokens})(?:\\s+(?:e\\s+)?(?:${tokens}))*\\b`, 'gi');
     txt = txt.replace(combo, (match) => {
-      const parts = match.toLowerCase().split(/\s+/).filter((p) => p && p !== 'e');
+      const parts = String(match ?? '').toLowerCase().split(/\s+/).filter((p) => p && p !== 'e');
       let total = 0;
       let hasAny = false;
       for (const p of parts) {
@@ -1513,7 +1516,7 @@
   }
 
   function detectCategoryFromText(text, type) {
-    const t = String(text || '').toLowerCase();
+    const t = String(text ?? '').toLowerCase();
     if (/\b(mercado|supermercado|feira|padaria|açougue|acougue|hortifruti|alimenta)\b/.test(t)) return 'Alimentação';
     if (/\b(aluguel|condomínio|condominio|luz|energia|água|agua|internet|gás|gas|moradia)\b/.test(t)) return 'Moradia';
     if (/\b(uber|99|gasolina|combustível|combustivel|ônibus|onibus|metrô|metro|veículo|veiculo|carro)\b/.test(t)) return 'Veículo';
@@ -1524,14 +1527,14 @@
   }
 
   function detectInstallmentsFromText(text) {
-    const match = String(text || '').match(/\b(\d{1,2})\s*(?:x|×|vezes|parcelas?)\b/i);
+    const match = String(text ?? '').match(/\b(\d{1,2})\s*(?:x|×|vezes|parcelas?)\b/i);
     if (!match) return 1;
     const n = parseInt(match[1], 10);
     return n >= 2 && n <= 60 ? n : 1;
   }
 
   function parseVoiceTransaction(rawTranscript) {
-    const original = String(rawTranscript || '').trim();
+    const original = String(rawTranscript ?? '').trim();
     if (!original) return null;
 
     const normalized = normalizeVoiceNumberWords(original);
@@ -1566,12 +1569,12 @@
 
   function extractPaidValueFromReceiptText(text) {
     if (!text) return null;
-    const lines = String(text).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const lines = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     const ignoreTerms = ['CHAVE DE ACESSO', 'PROTOCOLO', 'CNPJ', 'CPF', 'NSU', 'NFC-E', 'NF-E', 'SERIE', 'SÉRIE', 'HTTP', 'WWW.'];
     const priorityTerms = ['VALOR PAGO', 'VALOR TOTAL', 'TOTAL A PAGAR', 'TOTAL GERAL', 'TOTAL', 'VALOR DO PIX', 'PIX'];
 
     const extractNums = (line) => {
-      const upper = line.toUpperCase();
+      const upper = String(line ?? '').toUpperCase();
       if (ignoreTerms.some((t) => upper.includes(t))) return [];
       const clean = line
         .replace(/\b\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}\b/g, ' ')

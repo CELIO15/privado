@@ -2,10 +2,8 @@
   'use strict';
 
   const STORAGE_KEY = 'meu_financeiro_state_v1';
-  const USERS_KEY = 'meu_financeiro_users_v1';
   const SESSION_KEY = 'meu_financeiro_session_v1';
   const SUBSCRIPTION_ENDPOINT = '/api/subscriptions/checkout';
-  const LGPD_OPT_OUT_ENDPOINT = '/api/lgpd/opt-out';
   const LGPD_POLICY_VERSION = '1.0';
   const MAX_IMAGE_SIDE = 1280;
   const JPEG_QUALITY = 0.82;
@@ -842,16 +840,29 @@
     }
   }
 
+  function isExampleLikeValue(val, kind) {
+    const s = String(val || '').trim().toLowerCase();
+    if (!s) return false;
+    if (s.startsWith('ex.:') || s.startsWith('exemplo') || s.includes('seu@') || s.includes('voce@dominio')) {
+      return true;
+    }
+    if (kind === 'phone') {
+      const digits = s.replace(/\D/g, '');
+      return /^9{6,}$/.test(digits) || digits === '123456789' || digits === '11999999999';
+    }
+    return false;
+  }
+
   function resolveCheckoutContact({ markValidated = false } = {}) {
     const session = getSessionUser() || {};
-    const emailInput = document.getElementById('checkout-email') || document.getElementById('subscriber-email');
-    const phoneInput = document.getElementById('checkout-whatsapp') || document.getElementById('subscriber-whatsapp');
+    const emailInput = document.getElementById('checkout-email') || document.getElementById('reg-email');
+    const phoneInput = document.getElementById('checkout-whatsapp') || document.getElementById('reg-phone');
 
     const rawEmail = emailInput ? emailInput.value : session.email || state.subscription?.contact?.email || '';
     const rawPhone = phoneInput ? phoneInput.value : session.phone || state.subscription?.contact?.whatsapp || '';
 
-    const cleanEmail = String(rawEmail || '').trim().toLowerCase();
-    const cleanPhone = normalizePhoneBR(rawPhone);
+    const cleanEmail = isExampleLikeValue(rawEmail, 'email') ? '' : String(rawEmail || '').trim().toLowerCase();
+    const cleanPhone = isExampleLikeValue(rawPhone, 'phone') ? '' : normalizePhoneBR(rawPhone);
 
     const emailOk = isValidEmail(cleanEmail);
     const phoneOk = isValidPhoneBR(cleanPhone);
@@ -882,47 +893,67 @@
     return { ok: true, email: cleanEmail, phone: cleanPhone };
   }
 
-  function attachGhostPlaceholder(input, ghostText) {
-    if (!input || !input.parentElement) return;
-    const parent = input.parentElement;
-    parent.style.position = parent.style.position || 'relative';
+  function attachGhostPlaceholder(input, ghostText, kind = 'text') {
+    if (!input || !input.parentElement || input.dataset.ghostBound === '1') return;
+    input.dataset.ghostBound = '1';
 
-    let ghost = parent.querySelector(`[data-ghost-for="${input.id}"]`);
-    if (!ghost) {
-      ghost = document.createElement('span');
-      ghost.setAttribute('data-ghost-for', input.id);
-      ghost.textContent = ghostText;
-      ghost.setAttribute('aria-hidden', 'true');
-      ghost.style.cssText = [
-        'position:absolute',
-        'left:12px',
-        'top:50%',
-        'transform:translateY(-50%)',
-        'color:rgba(148,163,184,0.52)',
-        'font-size:0.88rem',
-        'pointer-events:none',
-        'user-select:none',
-        'white-space:nowrap',
-        'transition:opacity 0.1s ease'
-      ].join(';');
-      parent.appendChild(ghost);
+    const parent = input.parentElement;
+    parent.style.position = 'relative';
+
+    const ghost = document.createElement('span');
+    ghost.className = 'mf-ghost-example';
+    ghost.setAttribute('data-ghost-for', input.id || kind);
+    ghost.textContent = ghostText;
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.style.cssText = [
+      'position:absolute',
+      'left:12px',
+      'top:50%',
+      'transform:translateY(-50%)',
+      'color:rgba(148,163,184,0.48)',
+      'font-size:0.88rem',
+      'pointer-events:none',
+      'user-select:none',
+      'white-space:nowrap',
+      'transition:opacity 0.06s ease',
+      'z-index:2'
+    ].join(';');
+    parent.appendChild(ghost);
+
+    if (isExampleLikeValue(input.value, kind)) {
+      input.value = '';
     }
+    input.removeAttribute('placeholder');
 
     const syncGhost = () => {
       const hasVal = String(input.value || '').trim().length > 0;
       ghost.style.opacity = hasVal ? '0' : '1';
+      ghost.style.display = hasVal ? 'none' : 'inline';
     };
 
-    input.removeAttribute('placeholder');
+    const clearOnInteract = () => {
+      if (isExampleLikeValue(input.value, kind)) {
+        input.value = '';
+      }
+      ghost.style.opacity = '0';
+      ghost.style.display = 'none';
+    };
+
     syncGhost();
 
-    input.addEventListener('focus', syncGhost);
-    input.addEventListener('input', syncGhost);
-    input.addEventListener('blur', syncGhost);
-    input.addEventListener('keydown', () => {
-      ghost.style.opacity = '0';
+    input.addEventListener('pointerdown', clearOnInteract);
+    input.addEventListener('focus', () => {
+      clearOnInteract();
       requestAnimationFrame(syncGhost);
     });
+    input.addEventListener('beforeinput', clearOnInteract);
+    input.addEventListener('keydown', (e) => {
+      if (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Delete') {
+        clearOnInteract();
+      }
+    });
+    input.addEventListener('input', syncGhost);
+    input.addEventListener('blur', syncGhost);
   }
 
   function ensureCheckoutContactInputs() {
@@ -933,8 +964,10 @@
     if (!card) return;
 
     const session = getSessionUser() || {};
-    const initialEmail = session.email || state.subscription?.contact?.email || '';
-    const initialPhoneFormatted = formatPhoneBRInput(session.phone || state.subscription?.contact?.whatsapp || '');
+    const rawInitialEmail = session.email || state.subscription?.contact?.email || '';
+    const rawInitialPhone = session.phone || state.subscription?.contact?.whatsapp || '';
+    const initialEmail = isExampleLikeValue(rawInitialEmail, 'email') ? '' : rawInitialEmail;
+    const initialPhoneFormatted = isExampleLikeValue(rawInitialPhone, 'phone') ? '' : formatPhoneBRInput(rawInitialPhone);
 
     const box = document.createElement('div');
     box.id = 'checkout-contact-box';
@@ -952,7 +985,7 @@
         <div class="form-group" style="margin:0;">
           <label for="checkout-email" style="font-weight:700;color:#e2e8f0;">E-mail para avisos *</label>
           <div style="position:relative;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(2,6,23,0.55);overflow:hidden;">
-            <input id="checkout-email" type="email" autocomplete="email" value="${escapeHtml(initialEmail)}" style="width:100%;border:none;background:transparent;padding:9px 12px;color:#f8fafc;outline:none;" />
+            <input id="checkout-email" type="email" autocomplete="email" value="${escapeHtml(initialEmail)}" style="position:relative;z-index:1;width:100%;border:none;background:transparent;padding:9px 12px;color:#f8fafc;outline:none;" />
           </div>
         </div>
         <div class="form-group" style="margin:0;">
@@ -960,7 +993,7 @@
           <div style="display:flex;align-items:center;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(2,6,23,0.55);overflow:hidden;">
             <span style="padding:9px 10px;font-size:0.84rem;font-weight:700;color:#93c5fd;background:rgba(56,189,248,0.12);border-right:1px solid rgba(148,163,184,0.25);user-select:none;">(DDD)</span>
             <div style="position:relative;flex:1;display:flex;align-items:center;">
-              <input id="checkout-whatsapp" type="tel" inputmode="numeric" autocomplete="tel-national" value="${escapeHtml(initialPhoneFormatted)}" style="width:100%;border:none;background:transparent;padding:9px 12px;color:#f8fafc;outline:none;" />
+              <input id="checkout-whatsapp" type="tel" inputmode="numeric" autocomplete="tel-national" value="${escapeHtml(initialPhoneFormatted)}" style="position:relative;z-index:1;width:100%;border:none;background:transparent;padding:9px 12px;color:#f8fafc;outline:none;" />
             </div>
           </div>
         </div>
@@ -978,8 +1011,11 @@
     const emailInput = document.getElementById('checkout-email');
     const phoneInput = document.getElementById('checkout-whatsapp');
 
-    attachGhostPlaceholder(emailInput, 'ex.: voce@dominio.com');
-    attachGhostPlaceholder(phoneInput, 'ex.: 12345-6789');
+    attachGhostPlaceholder(emailInput, 'ex.: voce@dominio.com', 'email');
+    attachGhostPlaceholder(phoneInput, 'ex.: 12345-6789', 'phone');
+
+    attachGhostPlaceholder(document.getElementById('reg-email'), 'ex.: voce@dominio.com', 'email');
+    attachGhostPlaceholder(document.getElementById('reg-phone'), 'ex.: (11) 12345-6789', 'phone');
 
     emailInput?.addEventListener('input', () => {
       checkoutContactValidated = false;
@@ -1056,11 +1092,15 @@
 
   async function syncSubscriptionWithBackend(record) {
     const isTrial = record.planId === 'trial_7d';
+    const session = getSessionUser() || {};
+    const expiresIso = new Date(`${record.expirationDate}T23:59:59.000Z`).toISOString();
+
     try {
       const res = await fetch(SUBSCRIPTION_ENDPOINT, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          name: session.name || record.contact.email.split('@')[0],
           subscriptionId: record.subscriptionId,
           planId: record.planId,
           planName: record.planLabel,
@@ -1071,6 +1111,7 @@
           startDate: record.startDate,
           alertDate: record.alertDate,
           expirationDate: record.expirationDate,
+          expiresAt: expiresIso,
           email: record.contact.email,
           phone: record.contact.whatsapp,
           whatsapp: record.contact.whatsapp,
@@ -1220,19 +1261,12 @@
       notifyUser(`Pagamento PIX confirmado para ${sub.planLabel}!`, 3500);
     });
 
-    document.getElementById('revoke-lgpd-consent-btn')?.addEventListener('click', async () => {
+    document.getElementById('revoke-lgpd-consent-btn')?.addEventListener('click', () => {
       sub.notifications = { whatsappEnabled: false, emailEnabled: false, optedOut: true, optedOutAt: new Date().toISOString() };
       recordLgpdConsent({ action: 'consent_revoked_opt_out', email: sub.contact?.email, phone: sub.contact?.whatsapp, planId: sub.planId });
       saveState();
-      try {
-        await fetch(LGPD_OPT_OUT_ENDPOINT, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ subscriptionId: sub.subscriptionId, policyVersion: LGPD_POLICY_VERSION })
-        });
-      } catch (_) {}
       renderSubscriptionsSection();
-      notifyUser('Alertas desativados conforme LGPD.', 3000);
+      notifyUser('Alertas desativados localmente conforme LGPD.', 3000);
     });
 
     document.getElementById('erase-local-sub-btn')?.addEventListener('click', () => {

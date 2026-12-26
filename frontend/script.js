@@ -8,6 +8,13 @@
   const MAX_IMAGE_SIDE = 1280;
   const JPEG_QUALITY = 0.82;
 
+  const EXAMPLE_EMAILS = new Set([
+    'cliente@exemplo.com',
+    'exemplo@exemplo.com',
+    'voce@dominio.com',
+    'seu@email.com'
+  ]);
+
   const GOAL_PRESETS = [
     'Reserva de emergência',
     'Viagem',
@@ -188,13 +195,28 @@
     return `${STORAGE_KEY}:${email}`;
   }
 
+  function sanitizeLoadedState(loaded) {
+    const merged = { ...defaultState(), ...(loaded || {}) };
+    const subEmail = String(merged.subscription?.contact?.email || '').trim().toLowerCase();
+    if (subEmail && EXAMPLE_EMAILS.has(subEmail)) {
+      merged.subscription = {
+        ...merged.subscription,
+        contact: {
+          ...merged.subscription.contact,
+          email: ''
+        }
+      };
+    }
+    return merged;
+  }
+
   function loadState() {
     try {
       const session = getSessionUser();
       const key = session && session.email ? `${STORAGE_KEY}:${session.email.toLowerCase()}` : STORAGE_KEY;
       const raw = localStorage.getItem(key) || localStorage.getItem(STORAGE_KEY);
       if (!raw) return defaultState();
-      return { ...defaultState(), ...JSON.parse(raw) };
+      return sanitizeLoadedState(JSON.parse(raw));
     } catch (_) {
       return defaultState();
     }
@@ -843,7 +865,8 @@
   function isExampleLikeValue(val, kind) {
     const s = String(val || '').trim().toLowerCase();
     if (!s) return false;
-    if (s.startsWith('ex.:') || s.startsWith('exemplo') || s.includes('seu@') || s.includes('voce@dominio')) {
+    if (EXAMPLE_EMAILS.has(s)) return true;
+    if (s.startsWith('ex.:') || s.startsWith('exemplo') || s.includes('seu@') || s.includes('voce@dominio') || s.includes('@exemplo')) {
       return true;
     }
     if (kind === 'phone') {
@@ -992,6 +1015,10 @@
       let checks = 0;
       const autofillGuard = setInterval(() => {
         checks += 1;
+        if (isExampleLikeValue(input.value, kind) && !input.dataset.userTyped) {
+          input.value = '';
+          input.defaultValue = '';
+        }
         if (document.activeElement === input || input.dataset.userTyped === '1') {
           hideGhost();
         } else {

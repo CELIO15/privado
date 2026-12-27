@@ -58,34 +58,61 @@ function formatDateBR(isoDate) {
   return d.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 }
 
-async function sendEmailProvider({ to, subject, text }) {
-  const apiKey = process.env.RESEND_API_KEY;
-  const from = process.env.MAIL_FROM || 'Meu Financeiro <avisos@meufinanceiro.app>';
+function parseSender() {
+  const raw = process.env.BREVO_SENDER_EMAIL || process.env.MAIL_FROM || 'avisos@meufinanceiro.app';
+  const match = String(raw).match(/^(.*)<([^>]+)>$/);
+  if (match) {
+    return {
+      name: match[1].trim().replace(/^"|"$/g, '') || 'Meu Financeiro',
+      email: match[2].trim()
+    };
+  }
+  return {
+    name: process.env.BREVO_SENDER_NAME || 'Meu Financeiro',
+    email: raw.trim()
+  };
+}
 
-  if (!apiKey || !to) {
+async function sendEmailProvider({ to, subject, text }) {
+  const apiKey = process.env.BREVO_API_KEY;
+  const sender = parseSender();
+
+  if (!apiKey || !to || !sender.email) {
     console.log(`[EMAIL SIMULADO] Para: ${to || '-'} | Assunto: ${subject}`);
-    return { ok: false, simulated: true, provider: 'resend', reason: 'missing_config_or_recipient' };
+    return {
+      ok: false,
+      simulated: true,
+      provider: 'brevo',
+      reason: !apiKey ? 'missing_brevo_api_key' : 'missing_recipient_or_sender'
+    };
   }
 
   try {
-    const response = await fetch('https://api.resend.com/emails', {
+    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
+        'api-key': apiKey,
+        'Content-Type': 'application/json',
+        accept: 'application/json'
       },
-      body: JSON.stringify({ from, to: [to], subject, text })
+      body: JSON.stringify({
+        sender,
+        to: [{ email: to }],
+        subject,
+        textContent: text
+      })
     });
+
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      console.error('Resend retornou erro:', response.status, JSON.stringify(data));
+      console.error('Brevo retornou erro:', response.status, JSON.stringify(data));
     } else {
-      console.log('Resend aceitou envio:', response.status, data?.id || '');
+      console.log('Brevo aceitou envio:', response.status, data?.messageId || '');
     }
-    return { ok: response.ok, status: response.status, provider: 'resend', data };
+    return { ok: response.ok, status: response.status, provider: 'brevo', data };
   } catch (err) {
-    console.error('Erro ao enviar e-mail:', err);
-    return { ok: false, provider: 'resend', error: err.message };
+    console.error('Erro ao enviar e-mail via Brevo:', err);
+    return { ok: false, provider: 'brevo', error: err.message };
   }
 }
 
@@ -160,14 +187,14 @@ async function sendAlertNotification({ record, alertType }) {
   ]);
 
   const emailStatus = email.ok
-    ? 'e-mail enviado'
+    ? 'e-mail enviado (Brevo)'
     : email.simulated
-      ? 'e-mail pendente de chave RESEND_API_KEY'
+      ? 'e-mail pendente de BREVO_API_KEY'
       : `e-mail falhou (${email.status || 'erro'})`;
   const waStatus = whatsapp.ok
     ? 'WhatsApp enviado'
     : whatsapp.simulated
-      ? 'WhatsApp pendente de chave Meta'
+      ? 'WhatsApp não configurado (Meta)'
       : `WhatsApp falhou (${whatsapp.status || 'erro'})`;
 
   console.log(
@@ -194,10 +221,39 @@ app.get('/api/health', (req, res) => {
     publicDir: PUBLIC_DIR,
     indexExists: fs.existsSync(indexPath),
     providers: {
-      emailConfigured: Boolean(process.env.RESEND_API_KEY),
+      emailConfigured: Boolean(process.env.BREVO_API_KEY),
       whatsappConfigured: Boolean(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID)
     }
   });
+});
+
+app.post('/api/notifications/test', async (req, res) => {
+  try {
+    const { email, phone, whatsapp, name } = req.body || {};
+    const toEmail = String(email || '').trim().toLowerCase();
+    const toPhone = normalizePhone(phone || whatsapp);
+
+    if (!toEmail && !toPhone) {
+      return res.status(400).json({ ok: false, error: 'Informe e-mail ou WhatsApp para teste.' });
+    }
+
+    const subject = 'Teste de notificações — Meu Financeiro';
+    const body = `Olá, ${name || 'cliente'}! Teste de entrega do Meu Financeiro em ${new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}.`;
+
+    const [emailRes, waRes] = await Promise.all([
+      toEmail ? sendEmailProvider({ to: toEmail, subject, text: body }) : Promise.resolve({ skipped: true }),
+      toPhone ? sendWhatsAppProvider({ toDigits: toPhone, bodyText: body }) : Promise.resolve({ skipped: true })
+    ]);
+
+    return res.json({
+      ok: Boolean(emailRes.ok || waRes.ok),
+      email: emailRes,
+      whatsapp: waRes
+    });
+  } catch (err) {
+    console.error('Erro em /api/notifications/test:', err);
+    return res.status(500).json({ ok: false, error: 'Falha ao testar notificações.' });
+  }
 });
 
 app.post('/api/subscriptions/checkout', async (req, res) => {

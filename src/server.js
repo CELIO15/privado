@@ -7,7 +7,9 @@ const app = express();
 const PORT = process.env.PORT || 10000;
 
 const PROJECT_ROOT = process.cwd();
-const PUBLIC_DIR = path.join(PROJECT_ROOT, 'frontend');
+const PUBLIC_DIR = fs.existsSync(path.join(PROJECT_ROOT, 'frontend'))
+  ? path.join(PROJECT_ROOT, 'frontend')
+  : path.join(PROJECT_ROOT, 'src', 'frontend');
 const DATA_DIR = path.join(PROJECT_ROOT, 'data');
 const SUBSCRIPTIONS_FILE = path.join(DATA_DIR, 'subscriptions.json');
 
@@ -42,7 +44,143 @@ function writeSubscriptions(records) {
 }
 
 function normalizePhone(phone) {
-  return String(phone || '').replace(/\D/g, '');
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('55') && (digits.length === 12 || digits.length === 13)) {
+    return digits;
+  }
+  return `55${digits}`;
+}
+
+function formatDateBR(isoDate) {
+  const d = new Date(isoDate);
+  if (!Number.isFinite(d.getTime())) return String(isoDate || '');
+  return d.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+}
+
+async function sendEmailProvider({ to, subject, text }) {
+  const apiKey = process.env.RESEND_API_KEY;
+  const from = process.env.MAIL_FROM || 'Meu Financeiro <avisos@meufinanceiro.app>';
+
+  if (!apiKey || !to) {
+    console.log(`[EMAIL SIMULADO] Para: ${to || '-'} | Assunto: ${subject}`);
+    return { ok: false, simulated: true, provider: 'resend', reason: 'missing_config_or_recipient' };
+  }
+
+  try {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ from, to: [to], subject, text })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      console.error('Resend retornou erro:', response.status, JSON.stringify(data));
+    } else {
+      console.log('Resend aceitou envio:', response.status, data?.id || '');
+    }
+    return { ok: response.ok, status: response.status, provider: 'resend', data };
+  } catch (err) {
+    console.error('Erro ao enviar e-mail:', err);
+    return { ok: false, provider: 'resend', error: err.message };
+  }
+}
+
+async function sendWhatsAppProvider({ toDigits, bodyText }) {
+  const token = process.env.WHATSAPP_TOKEN;
+  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+
+  if (!token || !phoneNumberId || !toDigits) {
+    console.log(`[WHATSAPP SIMULADO] Para: ${toDigits || '-'} | Msg: ${bodyText}`);
+    return { ok: false, simulated: true, provider: 'whatsapp_cloud', reason: 'missing_config_or_recipient' };
+  }
+
+  try {
+    const response = await fetch(
+      `https://graph.facebook.com/v21.0/${phoneNumberId}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          to: toDigits,
+          type: 'text',
+          text: { body: bodyText }
+        })
+      }
+    );
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      console.error('WhatsApp Cloud API retornou erro:', response.status, JSON.stringify(data));
+    } else {
+      console.log('WhatsApp aceitou envio:', response.status, data?.messages?.[0]?.id || '');
+    }
+    return { ok: response.ok, status: response.status, provider: 'whatsapp_cloud', data };
+  } catch (err) {
+    console.error('Erro ao enviar WhatsApp:', err);
+    return { ok: false, provider: 'whatsapp_cloud', error: err.message };
+  }
+}
+
+function buildMessage(record, alertType) {
+  const expBR = formatDateBR(record.expiresAt);
+  if (alertType === 'activation_welcome') {
+    return {
+      subject: `Seu ${record.planName} está ativo — Meu Financeiro`,
+      body: `Olá, ${record.name}! Seu ${record.planName} foi ativado com sucesso. Vencimento: ${expBR}. Você também receberá aviso prévio antes de vencer.`
+    };
+  }
+  if (alertType === 'trial_expiring') {
+    return {
+      subject: `Aviso: seu teste grátis vence em ${expBR}`,
+      body: `Olá, ${record.name}! Seu teste gratuito do Meu Financeiro vence em ${expBR}. Acesse o app para escolher um plano.`
+    };
+  }
+  return {
+    subject: `Lembrete de renovação: ${record.planName} vence em ${expBR}`,
+    body: `Olá, ${record.name}! Seu ${record.planName} vence em ${expBR}. Renove na aba Planos para evitar interrupção.`
+  };
+}
+
+async function sendAlertNotification({ record, alertType }) {
+  if (!record.whatsappConsent) {
+    return { skipped: true, reason: 'lgpd_consent_missing', channelsSummary: 'Avisos pausados (LGPD)' };
+  }
+
+  const { subject, body } = buildMessage(record, alertType);
+  const [email, whatsapp] = await Promise.all([
+    sendEmailProvider({ to: record.email, subject, text: body }),
+    sendWhatsAppProvider({ toDigits: record.whatsapp, bodyText: body })
+  ]);
+
+  const emailStatus = email.ok
+    ? 'e-mail enviado'
+    : email.simulated
+      ? 'e-mail pendente de chave RESEND_API_KEY'
+      : `e-mail falhou (${email.status || 'erro'})`;
+  const waStatus = whatsapp.ok
+    ? 'WhatsApp enviado'
+    : whatsapp.simulated
+      ? 'WhatsApp pendente de chave Meta'
+      : `WhatsApp falhou (${whatsapp.status || 'erro'})`;
+
+  console.log(
+    `[ALERTA ${alertType.toUpperCase()}] Cliente: ${record.name} | ${waStatus} | ${emailStatus}`
+  );
+
+  return {
+    alertType,
+    sentAt: new Date().toISOString(),
+    channelsSummary: `${waStatus} • ${emailStatus}`,
+    email,
+    whatsapp
+  };
 }
 
 app.get('/api/health', (req, res) => {
@@ -54,7 +192,11 @@ app.get('/api/health', (req, res) => {
     cwd: PROJECT_ROOT,
     dirname: __dirname,
     publicDir: PUBLIC_DIR,
-    indexExists: fs.existsSync(indexPath)
+    indexExists: fs.existsSync(indexPath),
+    providers: {
+      emailConfigured: Boolean(process.env.RESEND_API_KEY),
+      whatsappConfigured: Boolean(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID)
+    }
   });
 });
 
@@ -63,16 +205,18 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
     const body = req.body || {};
     const name = String(body.name || '').trim();
     const email = String(body.email || '').trim().toLowerCase();
+    const rawPhone = String(body.phone || body.whatsapp || '').replace(/\D/g, '');
     const phone = normalizePhone(body.phone || body.whatsapp);
     const whatsappConsent = Boolean(body.whatsappConsent);
     const mode = body.mode === 'upgrade' ? 'upgrade' : 'trial';
     const isTrial = body.isTrial !== undefined ? Boolean(body.isTrial) : mode === 'trial';
+    const paymentStatus = String(body.status || 'active').trim();
 
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({ ok: false, error: 'E-mail inválido.' });
     }
 
-    if (phone.length < 10) {
+    if (rawPhone.length < 10) {
       return res.status(400).json({ ok: false, error: 'Telefone/WhatsApp inválido.' });
     }
 
@@ -91,9 +235,13 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
     const existingIndex = records.findIndex(
       (item) => item.email === email || item.phone === phone
     );
+    const previous = existingIndex >= 0 ? records[existingIndex] : null;
+
+    const planName =
+      body.planName || (isTrial ? 'Teste Gratuito (7 dias)' : 'Assinatura Mensal');
 
     const recordPayload = {
-      id: existingIndex >= 0 ? records[existingIndex].id : String(Date.now()),
+      id: previous ? previous.id : String(Date.now()),
       name: name || email.split('@')[0],
       email,
       phone,
@@ -102,15 +250,14 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
       whatsappConsentAt: now.toISOString(),
       mode,
       isTrial,
+      status: paymentStatus,
       planStatus: isTrial ? 'trial_7_days' : 'active_subscription',
-      planName:
-        body.planName || (isTrial ? 'Teste Gratuito (7 dias)' : 'Assinatura Mensal'),
-      startedAt: existingIndex >= 0 ? records[existingIndex].startedAt : now.toISOString(),
-      trialEndsAt: isTrial
-        ? expiresAt
-        : records[existingIndex]?.trialEndsAt || null,
+      planName,
+      startedAt: previous ? previous.startedAt : now.toISOString(),
+      trialEndsAt: isTrial ? expiresAt : previous?.trialEndsAt || null,
       expiresAt,
       alerts: {
+        welcomeSentForPlan: previous?.alerts?.welcomeSentForPlan || null,
         trialWarningSent: false,
         renewalWarningSent: false,
         trialWarningDaysBefore: 1,
@@ -119,8 +266,31 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
       updatedAt: now.toISOString()
     };
 
+    const planSignature = `${planName}:${expiresAt}:${paymentStatus}`;
+    let dispatch = {
+      skipped: true,
+      reason: 'pending_pix_confirmation',
+      channelsSummary: 'Aguardando confirmação do PIX para disparar avisos'
+    };
+
+    if (paymentStatus !== 'pending_pix_confirmation') {
+      if (recordPayload.alerts.welcomeSentForPlan !== planSignature) {
+        dispatch = await sendAlertNotification({
+          record: recordPayload,
+          alertType: 'activation_welcome'
+        });
+        recordPayload.alerts.welcomeSentForPlan = planSignature;
+      } else {
+        dispatch = {
+          skipped: true,
+          reason: 'already_sent_for_plan',
+          channelsSummary: 'Confirmação de ativação já enviada para este plano'
+        };
+      }
+    }
+
     if (existingIndex >= 0) {
-      records[existingIndex] = { ...records[existingIndex], ...recordPayload };
+      records[existingIndex] = { ...previous, ...recordPayload };
     } else {
       records.push(recordPayload);
     }
@@ -129,8 +299,9 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
 
     return res.status(200).json({
       ok: true,
-      message: 'Checkout registrado e alertas agendados com sucesso.',
-      subscription: recordPayload
+      message: 'Checkout registrado e notificações processadas.',
+      subscription: recordPayload,
+      dispatch
     });
   } catch (err) {
     console.error('Erro em POST /api/subscriptions/checkout:', err);
@@ -138,20 +309,16 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
   }
 });
 
-async function sendAlertNotification({ channel, record, alertType }) {
-  console.log(
-    `[ALERTA ${alertType.toUpperCase()}] Canal: ${channel} | Cliente: ${record.name} | WhatsApp: ${record.phone} | E-mail: ${record.email} | Vence em: ${record.expiresAt}`
-  );
-}
-
 async function checkExpiringSubscriptions() {
   const records = readSubscriptions();
   const nowMs = Date.now();
   const oneDayMs = 24 * 60 * 60 * 1000;
   let changed = false;
+  const dispatches = [];
 
   for (const record of records) {
     if (!record.whatsappConsent || !record.expiresAt) continue;
+    if (record.status === 'pending_pix_confirmation') continue;
 
     const expMs = new Date(record.expiresAt).getTime();
     if (!Number.isFinite(expMs)) continue;
@@ -164,12 +331,9 @@ async function checkExpiringSubscriptions() {
       msRemaining > 0 &&
       msRemaining <= oneDayMs
     ) {
-      await sendAlertNotification({
-        channel: 'whatsapp+email',
-        record,
-        alertType: 'trial_expiring'
-      });
+      const result = await sendAlertNotification({ record, alertType: 'trial_expiring' });
       record.alerts = { ...(record.alerts || {}), trialWarningSent: true };
+      dispatches.push({ id: record.id, alertType: 'trial_expiring', result });
       changed = true;
     }
 
@@ -179,12 +343,9 @@ async function checkExpiringSubscriptions() {
       msRemaining > 0 &&
       msRemaining <= 3 * oneDayMs
     ) {
-      await sendAlertNotification({
-        channel: 'whatsapp+email',
-        record,
-        alertType: 'subscription_renewal'
-      });
+      const result = await sendAlertNotification({ record, alertType: 'subscription_renewal' });
       record.alerts = { ...(record.alerts || {}), renewalWarningSent: true };
+      dispatches.push({ id: record.id, alertType: 'subscription_renewal', result });
       changed = true;
     }
   }
@@ -192,6 +353,8 @@ async function checkExpiringSubscriptions() {
   if (changed) {
     writeSubscriptions(records);
   }
+
+  return dispatches;
 }
 
 app.get('/api/subscriptions', (req, res) => {
@@ -200,8 +363,13 @@ app.get('/api/subscriptions', (req, res) => {
 });
 
 app.post('/api/subscriptions/check-alerts', async (req, res) => {
-  await checkExpiringSubscriptions();
-  res.json({ ok: true, message: 'Verificação de alertas executada.' });
+  const dispatches = await checkExpiringSubscriptions();
+  res.json({
+    ok: true,
+    message: 'Verificação de alertas executada.',
+    dispatchesCount: dispatches.length,
+    dispatches
+  });
 });
 
 app.use((req, res) => {

@@ -944,7 +944,7 @@
     }
 
     if (markValidated) checkoutContactValidated = true;
-    setCheckoutFeedback('ok', `Contato validado: ${maskEmailForUI(cleanEmail)} • ${maskPhoneForUI(cleanPhone)}. Pronto para adquirir/ativar.`);
+    setCheckoutFeedback('ok', `Contato validado: ${maskEmailForUI(cleanEmail)} • ${maskPhoneForUI(cleanPhone)}. Pronto para ativar no checkout.`);
     return { ok: true, email: cleanEmail, phone: cleanPhone };
   }
 
@@ -1145,7 +1145,7 @@
       }
       const curSession = getSessionUser() || {};
       setSessionUser({ ...curSession, email: res.email, phone: res.phone });
-      notifyUser('Contato validado com sucesso!', 2500);
+      notifyUser('Contato validado! Agora clique em Ativar 7 Dias Grátis ou confirme o pagamento.', 3500);
     });
   }
 
@@ -1232,9 +1232,9 @@
         state.lastNotificationDispatch = data.dispatch;
         saveState();
       }
-      return { synced: res.ok, dispatch: data?.dispatch || null };
-    } catch (_) {
-      return { synced: false, dispatch: null };
+      return { synced: res.ok, status: res.status, dispatch: data?.dispatch || null, error: data?.error || null };
+    } catch (err) {
+      return { synced: false, status: 0, dispatch: null, error: err?.message || 'Falha de rede' };
     }
   }
 
@@ -1373,7 +1373,12 @@
         saveState();
       }
       renderAll();
-      notifyUser(`Pagamento PIX confirmado para ${sub.planLabel}!`, 3500);
+      notifyUser(
+        sync.synced
+          ? `Pagamento PIX confirmado para ${sub.planLabel}! (${sync.dispatch?.channelsSummary || 'sincronizado'})`
+          : `PIX salvo localmente, mas falhou ao sincronizar (${sync.error || 'sem resposta'}).`,
+        4500
+      );
     });
 
     document.getElementById('revoke-lgpd-consent-btn')?.addEventListener('click', () => {
@@ -1430,12 +1435,13 @@
 
     renderAll();
     const summary = sync.dispatch?.channelsSummary ? ` (${sync.dispatch.channelsSummary})` : '';
-    notifyUser(
-      isPendingPix
-        ? `Chave PIX copiada para ${record.planLabel}. Confirme o pagamento para ativar.`
-        : `${record.planLabel} ativado! Alerta em ${formatDateBR(record.alertDate)}${summary}.`,
-      4500
-    );
+    if (isPendingPix) {
+      notifyUser(`Chave PIX copiada para ${record.planLabel}. Confirme o pagamento para ativar.`, 4500);
+    } else if (sync.synced) {
+      notifyUser(`${record.planLabel} ativado! Alerta em ${formatDateBR(record.alertDate)}${summary}.`, 5000);
+    } else {
+      notifyUser(`Ativado localmente, mas falhou ao chamar o servidor (${sync.error || `HTTP ${sync.status}`}).`, 5000);
+    }
   }
 
   function showVoiceResultPreview(transcript, parsed) {
@@ -1599,245 +1605,60 @@
       }
     }
 
-    const all = lines.flatMap(extractNums);
-    if (!all.length) return null;
-    const withRS = all.filter((x) => x.hasRS);
-    const pool = withRS.length ? withRS : all;
-    return pool.reduce((max, cur) => (cur.val > max ? cur.val : max), pool[0].val);
-  }
-
-  function shrinkImageLeve(file) {
-    return new Promise((resolve) => {
-      if (!file || !file.type || !file.type.startsWith('image/')) {
-        resolve(file);
-        return;
-      }
-      const url = URL.createObjectURL(file);
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const w = img.naturalWidth || 0;
-          const h = img.naturalHeight || 0;
-          if (!w || !h) { URL.revokeObjectURL(url); resolve(file); return; }
-          const maxSide = Math.max(w, h);
-          const ratio = maxSide > MAX_IMAGE_SIDE ? MAX_IMAGE_SIDE / maxSide : 1;
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(w * ratio));
-          canvas.height = Math.max(1, Math.round(h * ratio));
-          const ctx = canvas.getContext('2d', { alpha: false });
-          if (!ctx) { URL.revokeObjectURL(url); resolve(file); return; }
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          canvas.toBlob((blob) => {
-            URL.revokeObjectURL(url);
-            resolve(blob && blob.size > 0 ? blob : file);
-          }, 'image/jpeg', JPEG_QUALITY);
-        } catch (_) {
-          URL.revokeObjectURL(url);
-          resolve(file);
+    let best = null;
+    for (const line of lines) {
+      for (const n of extractNums(line)) {
+        if (!best || (n.hasRS && !best.hasRS) || (n.hasRS === best.hasRS && n.val > best.val)) {
+          best = n;
         }
-      };
-      img.onerror = () => { URL.revokeObjectURL(url); resolve(file); };
-      img.src = url;
-    });
+      }
+    }
+    return best ? best.val : null;
   }
 
-  function addTransaction({ description, amount, type = 'expense', category = 'Outros', date = todayISO(), totalInstallments = 1, isPaid = true }) {
-    const cleanAmount = sanitizeReceiptAmount(amount);
-    if (!cleanAmount) return [];
+  function addTransaction(tx) {
+    const amount = sanitizeReceiptAmount(tx.amount);
+    if (!amount) return false;
 
-    const now = Date.now();
-    const sig = `${description}|${cleanAmount}|${totalInstallments}|${date}`;
-    if (sig === lastReceiptSignature && now - lastReceiptTimestamp < 4000) return [];
-    lastReceiptSignature = sig;
-    lastReceiptTimestamp = now;
+    const totalInstallments = Math.max(1, Math.min(60, parseInt(tx.totalInstallments, 10) || 1));
+    const baseDate = String(tx.date || todayISO()).slice(0, 10);
+    const groupId = totalInstallments > 1 ? `inst_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` : null;
+    const installmentAmount = Number((amount / totalInstallments).toFixed(2));
 
-    const installments = Math.max(1, Math.min(60, parseInt(totalInstallments, 10) || 1));
-    const created = [];
+    for (let i = 1; i <= totalInstallments; i++) {
+      const isLast = i === totalInstallments;
+      const computedAmount = isLast
+        ? Number((amount - installmentAmount * (totalInstallments - 1)).toFixed(2))
+        : installmentAmount;
 
-    if (installments > 1) {
-      const groupId = `grp_${now}_${Math.random().toString(36).slice(2, 6)}`;
-      const base = Number((cleanAmount / installments).toFixed(2));
-      const diff = Number((cleanAmount - base * installments).toFixed(2));
-      for (let i = 1; i <= installments; i++) {
-        created.push({
-          id: `tx_${now}_${i}_${Math.random().toString(36).slice(2, 6)}`,
-          installmentGroupId: groupId,
-          description: String(description || 'Lançamento').trim(),
-          amount: i === installments ? Number((base + diff).toFixed(2)) : base,
-          type,
-          category,
-          date: addMonthsISO(date, i - 1),
-          installmentNumber: i,
-          totalInstallments: installments,
-          isPaid: i === 1 ? Boolean(isPaid) : false
-        });
-      }
-      state.transactions.unshift(...created);
-    } else {
-      const tx = {
-        id: `tx_${now}_${Math.random().toString(36).slice(2, 6)}`,
-        description: String(description || 'Lançamento').trim(),
-        amount: cleanAmount,
-        type,
-        category,
-        date: String(date || todayISO()).slice(0, 10),
-        installmentNumber: 1,
-        totalInstallments: 1,
-        isPaid: Boolean(isPaid)
-      };
-      state.transactions.unshift(tx);
-      created.push(tx);
+      state.transactions.push({
+        id: `tx_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+        description: String(tx.description || 'Lançamento').trim(),
+        amount: computedAmount,
+        date: totalInstallments > 1 ? addMonthsISO(baseDate, i - 1) : baseDate,
+        type: ['income', 'expense', 'investment'].includes(tx.type) ? tx.type : 'expense',
+        category: String(tx.category || 'Outros').trim(),
+        totalInstallments,
+        installmentNumber: totalInstallments > 1 ? i : 1,
+        installmentGroupId: groupId,
+        isPaid: totalInstallments > 1 ? i === 1 : true
+      });
     }
 
     saveState();
     renderAll();
-    return created;
+    return true;
   }
 
-  async function processReceiptFile(file) {
-    const input = document.getElementById('receipt-file-input');
-    if (!file) {
-      notifyUser('Selecione uma imagem ou PDF de comprovante.', 3000);
-      return;
-    }
-    if (isScanningReceipt) return;
-
-    isScanningReceipt = true;
-    const scanBtn = document.getElementById('scan-receipt-btn');
-    if (scanBtn) scanBtn.disabled = true;
-
-    try {
-      notifyUser('Escaneando e enviando comprovante...', 0);
-      const tesseract = typeof window.ensureTesseractLoaded === 'function' ? await window.ensureTesseractLoaded() : null;
-      if (!tesseract || !String(file.type || '').startsWith('image/')) {
-        notifyUser('OCR indisponível para este arquivo; lance manualmente.', 4000);
-        return;
-      }
-
-      const preparedFile = await shrinkImageLeve(file);
-      const res = await tesseract.recognize(preparedFile, 'por');
-      const text = res?.data?.text || '';
-      const val = extractPaidValueFromReceiptText(text);
-      if (!val) {
-        notifyUser('Não foi possível identificar o valor no comprovante.', 3500);
-        return;
-      }
-
-      const type = document.getElementById('type')?.value || 'expense';
-      const category = detectCategoryFromText(text, type);
-      const totalInstallments = detectInstallmentsFromText(text);
-      const description =
-        String(file.name || 'Comprovante')
-          .replace(/\.[^.]+$/, '')
-          .replace(/[_-]+/g, ' ')
-          .trim()
-          .slice(0, 40) || 'Comprovante';
-      const date = document.getElementById('date')?.value || todayISO();
-
-      const created = addTransaction({
-        description,
-        amount: val,
-        type,
-        category,
-        date,
-        totalInstallments,
-        isPaid: true
-      });
-
-      if (input) input.value = '';
-      if (created.length) {
-        notifyUser(`Comprovante lançado: ${description} (${formatBRL(val)}).`, 4000);
-      }
-    } catch (_) {
-      notifyUser('Falha ao ler o comprovante.', 3500);
-    } finally {
-      isScanningReceipt = false;
-      if (scanBtn) scanBtn.disabled = false;
-    }
-  }
-
-  function stopVoiceRecognition() {
-    if (activeRecognition) {
-      try { activeRecognition.stop(); } catch (_) {}
-      activeRecognition = null;
-    }
-    setVoiceRecordingUI(false);
-    resetVoicePrompt();
-  }
-
-  function startVoiceRecognition() {
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      notifyUser('Reconhecimento de voz não suportado neste navegador.', 3500);
-      return;
-    }
-    if (state.isRecording || activeRecognition) {
-      stopVoiceRecognition();
-      return;
-    }
-
-    voiceTranscriptBuffer = '';
-    let submitted = false;
-    const rec = new SpeechRec();
-    rec.lang = 'pt-BR';
-    rec.interimResults = true;
-    rec.continuous = false;
-    activeRecognition = rec;
-
-    setVoiceRecordingUI(true);
-    notifyUser('Ouvindo... fale descrição, valor e parcelas.', 0);
-
-    rec.onresult = (event) => {
-      let text = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        text += event.results[i]?.[0]?.transcript || '';
-      }
-      const combined = text.trim();
-      if (combined) {
-        voiceTranscriptBuffer = combined;
-        showVoiceResultPreview(combined, parseVoiceTransaction(combined));
-      }
-    };
-
-    rec.onerror = () => {
-      stopVoiceRecognition();
-      notifyUser('Não foi possível capturar o áudio.', 3500);
-    };
-
-    rec.onend = () => {
-      const spoken = String(voiceTranscriptBuffer || '').trim();
-      voiceTranscriptBuffer = '';
-      stopVoiceRecognition();
-      if (!spoken || submitted) return;
-
-      const parsed = parseVoiceTransaction(spoken);
-      if (!parsed) {
-        notifyUser(`Ouvi "${spoken}", mas não identifiquei o valor.`, 3500);
-        return;
-      }
-
-      submitted = true;
-      const created = addTransaction({
-        description: parsed.description,
-        amount: parsed.amount,
-        type: parsed.type,
-        category: parsed.category,
-        date: todayISO(),
-        totalInstallments: parsed.totalInstallments,
-        isPaid: true
-      });
-      if (created.length) {
-        notifyUser(`Enviado por voz: ${parsed.description} (${formatBRL(parsed.amount)}).`, 3500);
-      }
-    };
-
-    try {
-      rec.start();
-    } catch (_) {
-      stopVoiceRecognition();
-      notifyUser('Erro ao iniciar o microfone.', 3500);
+  function switchSection(sectionId) {
+    document.querySelectorAll('.app-section').forEach((sec) => {
+      sec.style.display = sec.id === sectionId ? 'flex' : 'none';
+    });
+    document.querySelectorAll('.nav-item').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.section === sectionId);
+    });
+    if (sectionId === 'plans-section') {
+      renderSubscriptionsSection();
     }
   }
 
@@ -1851,61 +1672,9 @@
     renderSubscriptionsSection();
   }
 
-  function switchSection(sectionId) {
-    document.querySelectorAll('.app-section').forEach((sec) => {
-      sec.style.display = sec.id === sectionId ? (sec.id === 'dashboard-section' ? 'flex' : 'block') : 'none';
-    });
-    document.querySelectorAll('.nav-item').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.section === sectionId);
-    });
-  }
-
   function bindEvents() {
-    ensureGoalFormEnhancements();
-
-    document.querySelectorAll('.nav-item').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (btn.dataset.section) switchSection(btn.dataset.section);
-      });
-    });
-
-    document.getElementById('home-sub-action-btn')?.addEventListener('click', () => {
-      switchSection('plans-section');
-    });
-
-    document.getElementById('show-register-btn')?.addEventListener('click', () => {
-      document.getElementById('login-form').style.display = 'none';
-      document.getElementById('register-form').style.display = 'block';
-    });
-
-    document.getElementById('show-login-btn')?.addEventListener('click', () => {
-      document.getElementById('register-form').style.display = 'none';
-      document.getElementById('login-form').style.display = 'block';
-    });
-
-    document.getElementById('login-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const email = document.getElementById('login-email')?.value || '';
-      setSessionUser({ email });
-      state = loadState();
-      renderAll();
-      notifyUser('Sessão iniciada.', 2500);
-    });
-
-    document.getElementById('register-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const name = document.getElementById('reg-name')?.value || '';
-      const email = document.getElementById('reg-email')?.value || '';
-      const phone = document.getElementById('reg-phone')?.value || '';
-      setSessionUser({ name, email, phone });
-      state = loadState();
-      renderAll();
-      notifyUser('Conta criada com sucesso.', 2500);
-    });
-
-    document.getElementById('logout-btn')?.addEventListener('click', () => {
-      setSessionUser(null);
-      notifyUser('Você saiu da conta.', 2500);
+    document.querySelectorAll('.nav-item[data-section]').forEach((btn) => {
+      btn.addEventListener('click', () => switchSection(btn.dataset.section));
     });
 
     document.getElementById('toggle-balance-btn')?.addEventListener('click', () => {
@@ -1914,56 +1683,60 @@
       renderAll();
     });
 
+    const txForm = document.getElementById('transaction-form');
     const dateInput = document.getElementById('date');
     if (dateInput && !dateInput.value) dateInput.value = todayISO();
 
-    document.getElementById('transaction-form')?.addEventListener('submit', (e) => {
+    txForm?.addEventListener('submit', (e) => {
       e.preventDefault();
-      const description = document.getElementById('description')?.value || '';
-      const amount = document.getElementById('amount')?.value || '';
-      const date = document.getElementById('date')?.value || todayISO();
-      const type = document.getElementById('type')?.value || 'expense';
-      const category = document.getElementById('category')?.value || 'Outros';
-      const totalInstallments = document.getElementById('installments')?.value || 1;
-
-      const created = addTransaction({ description, amount, type, category, date, totalInstallments, isPaid: true });
-      if (!created.length) {
-        notifyUser('Informe um valor válido maior que zero.', 3000);
-        return;
+      const ok = addTransaction({
+        description: document.getElementById('description')?.value,
+        amount: parseCurrencyInput(document.getElementById('amount')?.value),
+        date: document.getElementById('date')?.value || todayISO(),
+        type: document.getElementById('type')?.value || 'expense',
+        category: document.getElementById('category')?.value || 'Outros',
+        totalInstallments: document.getElementById('installments')?.value || 1
+      });
+      if (ok) {
+        txForm.reset();
+        if (dateInput) dateInput.value = todayISO();
+        notifyUser('Lançamento adicionado!', 2500);
+      } else {
+        notifyUser('Informe um valor válido.', 2500);
       }
-      e.target.reset();
-      if (dateInput) dateInput.value = todayISO();
-      notifyUser('Lançamento adicionado.', 2500);
     });
 
     document.getElementById('filter-start-date')?.addEventListener('change', (e) => {
       state.filterStartDate = e.target.value || '';
+      saveState();
       renderTransactions();
     });
     document.getElementById('filter-end-date')?.addEventListener('change', (e) => {
       state.filterEndDate = e.target.value || '';
+      saveState();
       renderTransactions();
     });
     document.getElementById('clear-filter-btn')?.addEventListener('click', () => {
       state.filterStartDate = '';
       state.filterEndDate = '';
       const s = document.getElementById('filter-start-date');
-      const en = document.getElementById('filter-end-date');
+      const end = document.getElementById('filter-end-date');
       if (s) s.value = '';
-      if (en) en.value = '';
+      if (end) end.value = '';
+      saveState();
       renderTransactions();
     });
     document.getElementById('print-report-btn')?.addEventListener('click', () => window.print());
 
     document.getElementById('goal-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
-      const presetVal = document.getElementById('goal-preset-select')?.value || '';
-      const typedName = (document.getElementById('goal-title')?.value || '').trim();
-      const name = typedName || (presetVal && presetVal !== '__custom__' ? presetVal : 'Reserva de emergência');
-      const targetAmount = sanitizeReceiptAmount(document.getElementById('goal-target')?.value);
-      const linkMode = document.getElementById('goal-link-mode')?.value || 'manual';
-      if (!targetAmount) {
-        notifyUser('Informe um valor alvo maior que zero.', 3000);
+      const titleEl = document.getElementById('goal-title');
+      const targetEl = document.getElementById('goal-target');
+      const modeEl = document.getElementById('goal-link-mode');
+      const name = String(titleEl?.value || '').trim();
+      const targetAmount = Math.max(0, parseCurrencyInput(targetEl?.value) || 0);
+      if (!name) {
+        notifyUser('Informe o nome da meta.', 2500);
         return;
       }
       state.goals.push({
@@ -1971,69 +1744,130 @@
         name,
         targetAmount,
         savedAmount: 0,
-        linkMode
+        linkMode: modeEl?.value || 'manual'
       });
+      if (titleEl) titleEl.value = '';
+      if (targetEl) targetEl.value = '';
       saveState();
-      e.target.reset();
-      const modeSelect = document.getElementById('goal-link-mode');
-      if (modeSelect) modeSelect.value = 'manual';
-      const presetSelect = document.getElementById('goal-preset-select');
-      if (presetSelect) presetSelect.value = '';
       renderGoals();
-      notifyUser('Meta salva.', 2500);
-    });
-
-    getVoiceButton()?.addEventListener('click', (e) => {
-      e.preventDefault();
-      startVoiceRecognition();
+      notifyUser(`Meta "${name}" salva!`, 2500);
     });
 
     document.getElementById('start-trial-7d-btn')?.addEventListener('click', () => {
-      activatePlanFlow('trial_7d', 'card');
+      activatePlanFlow('trial_7d', 'card', { pendingConfirmation: false });
     });
 
     document.getElementById('copy-pix-btn')?.addEventListener('click', async () => {
-      const res = resolveCheckoutContact({ markValidated: true });
-      if (!res.ok) {
-        notifyUser(res.error, 4000);
-        return;
-      }
-      const pixVal = document.getElementById('pix-key-input')?.value || '';
+      const pixInput = document.getElementById('pix-key-input');
+      const key = pixInput ? pixInput.value : '';
       try {
-        await navigator.clipboard.writeText(pixVal);
+        if (navigator.clipboard && key) await navigator.clipboard.writeText(key);
       } catch (_) {}
-      await activatePlanFlow(getSelectedHtmlPlanKey(), 'pix', { pendingConfirmation: true });
+      const planKey = getSelectedHtmlPlanKey();
+      activatePlanFlow(planKey, 'pix', { pendingConfirmation: true });
     });
 
-    document.getElementById('confirm-card-btn')?.addEventListener('click', async () => {
-      const num = (document.getElementById('card-number')?.value || '').replace(/\D/g, '');
-      if (num.length < 8) {
-        notifyUser('Informe os dados do cartão para confirmar.', 3000);
+    document.getElementById('confirm-card-btn')?.addEventListener('click', () => {
+      const planKey = getSelectedHtmlPlanKey();
+      activatePlanFlow(planKey, 'card', { pendingConfirmation: false });
+    });
+
+    const voiceBtn = getVoiceButton();
+    voiceBtn?.addEventListener('click', () => {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) {
+        notifyUser('Reconhecimento de voz não suportado neste navegador.', 3500);
         return;
       }
-      await activatePlanFlow(getSelectedHtmlPlanKey(), 'card');
-    });
+      if (state.isRecording && activeRecognition) {
+        activeRecognition.stop();
+        return;
+      }
+      voiceTranscriptBuffer = '';
+      activeRecognition = new SR();
+      activeRecognition.lang = 'pt-BR';
+      activeRecognition.interimResults = false;
+      activeRecognition.maxAlternatives = 1;
 
-    const receiptInput = document.getElementById('receipt-file-input');
-    receiptInput?.addEventListener('change', async (e) => {
-      const file = e.target?.files?.[0];
-      if (file) await processReceiptFile(file);
+      activeRecognition.onstart = () => {
+        setVoiceRecordingUI(true);
+        notifyUser('Ouvindo... fale o lançamento.', 0);
+      };
+      activeRecognition.onresult = (event) => {
+        const transcript = event.results?.[0]?.[0]?.transcript || '';
+        voiceTranscriptBuffer = transcript;
+        const parsed = parseVoiceTransaction(transcript);
+        showVoiceResultPreview(transcript, parsed);
+        if (parsed) {
+          addTransaction({ ...parsed, date: todayISO() });
+          notifyUser(`Lançado por voz: ${parsed.description} (${formatBRL(parsed.amount)})`, 3500);
+        } else {
+          notifyUser('Não consegui identificar o valor falado.', 3000);
+        }
+      };
+      activeRecognition.onerror = () => {
+        setVoiceRecordingUI(false);
+        notifyUser('Falha ao capturar áudio do microfone.', 3000);
+      };
+      activeRecognition.onend = () => {
+        setVoiceRecordingUI(false);
+        resetVoicePrompt();
+      };
+      activeRecognition.start();
     });
 
     document.getElementById('scan-receipt-btn')?.addEventListener('click', async () => {
-      const file = receiptInput?.files?.[0];
-      await processReceiptFile(file);
+      const fileInput = document.getElementById('receipt-file-input');
+      const file = fileInput?.files?.[0];
+      if (!file) {
+        notifyUser('Selecione uma imagem de comprovante primeiro.', 3000);
+        return;
+      }
+      if (isScanningReceipt) return;
+      isScanningReceipt = true;
+      notifyUser('Lendo comprovante...', 0);
+      try {
+        const Tesseract = window.ensureTesseractLoaded ? await window.ensureTesseractLoaded() : window.Tesseract;
+        if (!Tesseract) {
+          notifyUser('OCR local indisponível no momento.', 3500);
+          return;
+        }
+        const signature = `${file.name}:${file.size}:${file.lastModified}`;
+        const now = Date.now();
+        if (signature === lastReceiptSignature && now - lastReceiptTimestamp < 4000) {
+          notifyUser('Comprovante já processado recentemente.', 2500);
+          return;
+        }
+        lastReceiptSignature = signature;
+        lastReceiptTimestamp = now;
+
+        const { data } = await Tesseract.recognize(file, 'por');
+        const amount = extractPaidValueFromReceiptText(data?.text || '');
+        if (amount) {
+          const amtEl = document.getElementById('amount');
+          const descEl = document.getElementById('description');
+          if (amtEl) amtEl.value = String(amount);
+          if (descEl && !descEl.value) descEl.value = 'Comprovante escaneado';
+          notifyUser(`Valor encontrado: ${formatBRL(amount)}. Revise e salve.`, 4000);
+        } else {
+          notifyUser('Não foi possível identificar o valor total no comprovante.', 3500);
+        }
+      } catch (_) {
+        notifyUser('Erro ao processar comprovante.', 3500);
+      } finally {
+        isScanningReceipt = false;
+      }
     });
   }
 
-  function initApp() {
-    bindEvents();
+  function init() {
     renderAll();
+    bindEvents();
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initApp, { once: true });
+    document.addEventListener('DOMContentLoaded', init);
   } else {
-    initApp();
+    init();
   }
 })();

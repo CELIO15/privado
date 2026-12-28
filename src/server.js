@@ -14,7 +14,7 @@ const DATA_DIR = path.join(PROJECT_ROOT, 'data');
 const SUBSCRIPTIONS_FILE = path.join(DATA_DIR, 'subscriptions.json');
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 app.use(express.static(PUBLIC_DIR));
 
 function ensureStorageFile() {
@@ -40,7 +40,9 @@ function readSubscriptions() {
 
 function writeSubscriptions(records) {
   ensureStorageFile();
-  fs.writeFileSync(SUBSCRIPTIONS_FILE, JSON.stringify(records, null, 2), 'utf8');
+  const tmpFile = `${SUBSCRIPTIONS_FILE}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(records, null, 2), 'utf8');
+  fs.renameSync(tmpFile, SUBSCRIPTIONS_FILE);
 }
 
 function normalizePhone(phone) {
@@ -58,6 +60,14 @@ function formatDateBR(isoDate) {
   return d.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 }
 
+function parseSafeISO(rawDate, fallbackMs) {
+  if (rawDate) {
+    const parsed = Date.parse(String(rawDate));
+    if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
+  }
+  return new Date(fallbackMs).toISOString();
+}
+
 function parseSender() {
   const raw = process.env.BREVO_SENDER_EMAIL || process.env.MAIL_FROM || 'avisos@meufinanceiro.app';
   const match = String(raw).match(/^(.*)<([^>]+)>$/);
@@ -71,6 +81,13 @@ function parseSender() {
     name: process.env.BREVO_SENDER_NAME || 'Meu Financeiro',
     email: raw.trim()
   };
+}
+
+function isAuthorizedAdmin(req) {
+  const requiredKey = process.env.ADMIN_API_KEY;
+  if (!requiredKey) return true;
+  const provided = req.get('x-api-key') || '';
+  return provided === requiredKey;
 }
 
 async function sendEmailProvider({ to, subject, text }) {
@@ -116,14 +133,41 @@ async function sendEmailProvider({ to, subject, text }) {
   }
 }
 
-async function sendWhatsAppProvider({ toDigits, bodyText }) {
+async function sendWhatsAppProvider({ toDigits, bodyText, templateParams = [] }) {
   const token = process.env.WHATSAPP_TOKEN;
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  const templateName = process.env.WHATSAPP_TEMPLATE_NAME;
+  const templateLang = process.env.WHATSAPP_TEMPLATE_LANG || 'pt_BR';
 
   if (!token || !phoneNumberId || !toDigits) {
     console.warn(`[WHATSAPP NÃO ENVIADO - CONFIG AUSENTE] Para: ${toDigits || '-'}`);
     return { ok: false, simulated: true, provider: 'whatsapp_cloud', reason: 'missing_config_or_recipient' };
   }
+
+  const payload = templateName
+    ? {
+        messaging_product: 'whatsapp',
+        to: toDigits,
+        type: 'template',
+        template: {
+          name: templateName,
+          language: { code: templateLang },
+          components: templateParams.length
+            ? [
+                {
+                  type: 'body',
+                  parameters: templateParams.map((text) => ({ type: 'text', text: String(text) }))
+                }
+              ]
+            : undefined
+        }
+      }
+    : {
+        messaging_product: 'whatsapp',
+        to: toDigits,
+        type: 'text',
+        text: { body: bodyText }
+      };
 
   try {
     const response = await fetch(
@@ -134,12 +178,7 @@ async function sendWhatsAppProvider({ toDigits, bodyText }) {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({
-          messaging_product: 'whatsapp',
-          to: toDigits,
-          type: 'text',
-          text: { body: bodyText }
-        })
+        body: JSON.stringify(payload)
       }
     );
     const data = await response.json().catch(() => ({}));
@@ -148,7 +187,13 @@ async function sendWhatsAppProvider({ toDigits, bodyText }) {
     } else {
       console.log('WhatsApp aceitou envio:', response.status, data?.messages?.[0]?.id || '');
     }
-    return { ok: response.ok, status: response.status, provider: 'whatsapp_cloud', data };
+    return {
+      ok: response.ok,
+      status: response.status,
+      provider: 'whatsapp_cloud',
+      mode: templateName ? 'template' : 'text',
+      data
+    };
   } catch (err) {
     console.error('Erro ao enviar WhatsApp:', err);
     return { ok: false, provider: 'whatsapp_cloud', error: err.message };
@@ -160,18 +205,21 @@ function buildMessage(record, alertType) {
   if (alertType === 'activation_welcome') {
     return {
       subject: `Seu ${record.planName} está ativo — Meu Financeiro`,
-      body: `Olá, ${record.name}! Seu ${record.planName} foi ativado com sucesso. Vencimento: ${expBR}. Você também receberá aviso prévio antes de vencer.`
+      body: `Olá, ${record.name}! Seu ${record.planName} foi ativado com sucesso. Vencimento: ${expBR}. Você também receberá aviso prévio antes de vencer.`,
+      templateParams: [record.name, record.planName, expBR]
     };
   }
   if (alertType === 'trial_expiring') {
     return {
       subject: `Aviso: seu teste grátis vence em ${expBR}`,
-      body: `Olá, ${record.name}! Seu teste gratuito do Meu Financeiro vence em ${expBR}. Acesse o app para escolher um plano.`
+      body: `Olá, ${record.name}! Seu teste gratuito do Meu Financeiro vence em ${expBR}. Acesse o app para escolher um plano.`,
+      templateParams: [record.name, 'Teste Gratuito (7 dias)', expBR]
     };
   }
   return {
     subject: `Lembrete de renovação: ${record.planName} vence em ${expBR}`,
-    body: `Olá, ${record.name}! Seu ${record.planName} vence em ${expBR}. Renove na aba Planos para evitar interrupção.`
+    body: `Olá, ${record.name}! Seu ${record.planName} vence em ${expBR}. Renove na aba Planos para evitar interrupção.`,
+    templateParams: [record.name, record.planName, expBR]
   };
 }
 
@@ -180,10 +228,10 @@ async function sendAlertNotification({ record, alertType }) {
     return { skipped: true, reason: 'lgpd_consent_missing', channelsSummary: 'Avisos pausados (LGPD)' };
   }
 
-  const { subject, body } = buildMessage(record, alertType);
+  const { subject, body, templateParams } = buildMessage(record, alertType);
   const [email, whatsapp] = await Promise.all([
     sendEmailProvider({ to: record.email, subject, text: body }),
-    sendWhatsAppProvider({ toDigits: record.whatsapp, bodyText: body })
+    sendWhatsAppProvider({ toDigits: record.whatsapp, bodyText: body, templateParams })
   ]);
 
   const emailStatus = email.ok
@@ -192,7 +240,7 @@ async function sendAlertNotification({ record, alertType }) {
       ? 'e-mail sem BREVO_API_KEY'
       : `e-mail falhou (${email.status || 'erro'})`;
   const waStatus = whatsapp.ok
-    ? 'WhatsApp enviado'
+    ? `WhatsApp enviado (${whatsapp.mode || 'text'})`
     : whatsapp.simulated
       ? 'WhatsApp sem WHATSAPP_TOKEN/ID'
       : `WhatsApp falhou (${whatsapp.status || 'erro'})`;
@@ -223,7 +271,9 @@ app.get('/api/health', (req, res) => {
     indexExists: fs.existsSync(indexPath),
     providers: {
       emailConfigured: Boolean(process.env.BREVO_API_KEY),
-      whatsappConfigured: Boolean(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID)
+      whatsappConfigured: Boolean(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID),
+      whatsappMode: process.env.WHATSAPP_TEMPLATE_NAME ? 'template' : 'text',
+      adminAuthEnabled: Boolean(process.env.ADMIN_API_KEY)
     }
   });
 });
@@ -238,12 +288,15 @@ app.post('/api/notifications/test', async (req, res) => {
       return res.status(400).json({ ok: false, error: 'Informe e-mail ou WhatsApp para teste.' });
     }
 
+    const nowBR = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
     const subject = 'Teste de notificações — Meu Financeiro';
-    const body = `Olá, ${name || 'cliente'}! Teste de entrega do Meu Financeiro em ${new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}.`;
+    const body = `Olá, ${name || 'cliente'}! Teste de entrega do Meu Financeiro em ${nowBR}.`;
 
     const [emailRes, waRes] = await Promise.all([
       toEmail ? sendEmailProvider({ to: toEmail, subject, text: body }) : Promise.resolve({ skipped: true }),
-      toPhone ? sendWhatsAppProvider({ toDigits: toPhone, bodyText: body }) : Promise.resolve({ skipped: true })
+      toPhone
+        ? sendWhatsAppProvider({ toDigits: toPhone, bodyText: body, templateParams: [name || 'cliente', 'Teste', nowBR] })
+        : Promise.resolve({ skipped: true })
     ]);
 
     return res.json({
@@ -267,7 +320,9 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
     const whatsappConsent = Boolean(body.whatsappConsent);
     const mode = body.mode === 'upgrade' ? 'upgrade' : 'trial';
     const isTrial = body.isTrial !== undefined ? Boolean(body.isTrial) : mode === 'trial';
-    const paymentStatus = String(body.status || 'active').trim();
+    const allowedStatuses = new Set(['active', 'pending_pix_confirmation', 'trial']);
+    const rawStatus = String(body.status || 'active').trim();
+    const paymentStatus = allowedStatuses.has(rawStatus) ? rawStatus : 'active';
 
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({ ok: false, error: 'E-mail inválido.' });
@@ -283,19 +338,14 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
 
     const now = new Date();
     const defaultDays = isTrial ? 7 : 30;
-    const calculatedEnd = new Date(now.getTime() + defaultDays * 24 * 60 * 60 * 1000);
-    const expiresAt = body.expiresAt
-      ? new Date(body.expiresAt).toISOString()
-      : calculatedEnd.toISOString();
+    const expiresAt = parseSafeISO(body.expiresAt, now.getTime() + defaultDays * 24 * 60 * 60 * 1000);
 
     const records = readSubscriptions();
-    const existingIndex = records.findIndex(
-      (item) => item.email === email || item.phone === phone
-    );
+    const existingIndex = records.findIndex((item) => item.email === email);
     const previous = existingIndex >= 0 ? records[existingIndex] : null;
 
     const planName =
-      body.planName || (isTrial ? 'Teste Gratuito (7 dias)' : 'Assinatura Mensal');
+      String(body.planName || '').trim() || (isTrial ? 'Teste Gratuito (7 dias)' : 'Assinatura Mensal');
 
     const recordPayload = {
       id: previous ? previous.id : String(Date.now()),
@@ -425,11 +475,17 @@ async function checkExpiringSubscriptions() {
 }
 
 app.get('/api/subscriptions', (req, res) => {
+  if (!isAuthorizedAdmin(req)) {
+    return res.status(401).json({ ok: false, error: 'Não autorizado.' });
+  }
   const records = readSubscriptions();
   res.json({ ok: true, count: records.length, subscriptions: records });
 });
 
 app.post('/api/subscriptions/check-alerts', async (req, res) => {
+  if (!isAuthorizedAdmin(req)) {
+    return res.status(401).json({ ok: false, error: 'Não autorizado.' });
+  }
   const dispatches = await checkExpiringSubscriptions();
   res.json({
     ok: true,

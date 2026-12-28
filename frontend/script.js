@@ -5,8 +5,6 @@
   const SESSION_KEY = 'meu_financeiro_session_v1';
   const SUBSCRIPTION_ENDPOINT = '/api/subscriptions/checkout';
   const LGPD_POLICY_VERSION = '1.0';
-  const MAX_IMAGE_SIDE = 1280;
-  const JPEG_QUALITY = 0.82;
 
   const EXAMPLE_EMAILS = new Set([
     'cliente@exemplo.com',
@@ -53,7 +51,7 @@
   let voiceTranscriptBuffer = '';
   let lastReceiptSignature = '';
   let lastReceiptTimestamp = 0;
-  let pendingCheckoutPlanKey = null;
+  const pendingCheckoutPlanKey = null;
   let isScanningReceipt = false;
   let checkoutContactValidated = false;
 
@@ -70,7 +68,7 @@
     isRecording: false
   });
 
-  let state = loadState();
+  const state = loadState();
 
   function todayISO() {
     return new Date().toISOString().slice(0, 10);
@@ -1373,11 +1371,14 @@
         saveState();
       }
       renderAll();
+      const delivered = Boolean(sync.dispatch?.deliveredAny);
       notifyUser(
-        sync.synced
-          ? `Pagamento PIX confirmado para ${sub.planLabel}! (${sync.dispatch?.channelsSummary || 'sincronizado'})`
-          : `PIX salvo localmente, mas falhou ao sincronizar (${sync.error || 'sem resposta'}).`,
-        4500
+        sync.synced && delivered
+          ? `Pagamento PIX confirmado para ${sub.planLabel}! (${sync.dispatch?.channelsSummary || 'entregue'})`
+          : sync.synced
+            ? `PIX registrado, mas sem entrega real (${sync.dispatch?.channelsSummary || 'verifique variáveis no Render'}).`
+            : `PIX salvo localmente, mas falhou ao sincronizar (${sync.error || 'sem resposta'}).`,
+        5000
       );
     });
 
@@ -1435,10 +1436,13 @@
 
     renderAll();
     const summary = sync.dispatch?.channelsSummary ? ` (${sync.dispatch.channelsSummary})` : '';
+    const delivered = Boolean(sync.dispatch?.deliveredAny);
     if (isPendingPix) {
       notifyUser(`Chave PIX copiada para ${record.planLabel}. Confirme o pagamento para ativar.`, 4500);
-    } else if (sync.synced) {
+    } else if (sync.synced && delivered) {
       notifyUser(`${record.planLabel} ativado! Alerta em ${formatDateBR(record.alertDate)}${summary}.`, 5000);
+    } else if (sync.synced) {
+      notifyUser(`${record.planLabel} ativado, mas sem disparo real${summary}. Configure as chaves no Render.`, 6000);
     } else {
       notifyUser(`Ativado localmente, mas falhou ao chamar o servidor (${sync.error || `HTTP ${sync.status}`}).`, 5000);
     }
@@ -1675,6 +1679,10 @@
   function bindEvents() {
     document.querySelectorAll('.nav-item[data-section]').forEach((btn) => {
       btn.addEventListener('click', () => switchSection(btn.dataset.section));
+    });
+
+    document.getElementById('home-sub-action-btn')?.addEventListener('click', () => {
+      switchSection('plans-section');
     });
 
     document.getElementById('toggle-balance-btn')?.addEventListener('click', () => {

@@ -73,7 +73,7 @@
           <label style="display: flex; align-items: flex-start; gap: 8px; font-size: 0.85rem; color: var(--text-secondary); cursor: pointer; line-height: 1.4;">
             <input id="reg-whatsapp-consent" type="checkbox" style="margin-top: 3px; width: auto;" required />
             <span>
-              Aceito receber alertas no WhatsApp sobre meu teste grátis de 7 dias e lembretes de renovação da assinatura, conforme a política de privacidade.
+              Aceito receber alertas no WhatsApp e e-mail sobre meu teste grátis de 7 dias e lembretes de renovação da assinatura, conforme a política de privacidade.
             </span>
           </label>
         </div>
@@ -124,7 +124,21 @@
 
       <!-- Seção Dashboard -->
       <section id="dashboard-section" class="app-section" style="display: flex;">
-        <!-- Barra Rápida de Voz -->
+        <div id="home-subscription-banner" class="card no-print" style="margin-bottom: 14px; padding: 12px 16px; border: 1px solid rgba(56, 189, 248, 0.35); background: rgba(14, 165, 233, 0.10);">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+              <span id="home-sub-badge" style="padding: 3px 9px; border-radius: 999px; font-size: 0.74rem; font-weight: 800; background: #38bdf8; color: #0f172a;">Status</span>
+              <span id="home-sub-text" style="font-size: 0.88rem; color: var(--text-primary); font-weight: 600;">
+                Verificando status da assinatura e avisos...
+              </span>
+            </div>
+            <button type="button" id="home-sub-action-btn" class="btn-secondary" style="padding: 6px 12px; font-size: 0.8rem;">
+              Gerenciar plano
+            </button>
+          </div>
+          <div id="home-sub-dispatch-info" style="margin-top: 6px; font-size: 0.78rem; color: var(--text-secondary);"></div>
+        </div>
+
         <div class="dashboard-quick-voice no-print">
           <div class="voice-compact-bar">
             <button type="button" id="start-record-btn" class="voice-inline-trigger" title="Gravar lançamento por voz" aria-label="Gravar lançamento por voz">
@@ -147,7 +161,6 @@
           </div>
         </div>
 
-        <!-- Cartões de Resumo -->
         <div class="summary-grid">
           <div class="summary-card balance">
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
@@ -175,7 +188,6 @@
           </div>
         </div>
 
-        <!-- Alerta e Controle de Consumo Mensal -->
         <div id="monthly-budget-alert" class="card">
           <div class="section-header-row">
             <h2>Controle de Consumo Mensal</h2>
@@ -189,13 +201,11 @@
           </p>
         </div>
 
-        <!-- Evolução do Saldo -->
         <div class="card">
           <h2>Evolução do Saldo (R$)</h2>
           <div id="balance-evolution-chart" class="chart-wrapper" style="width: 100%; min-height: 195px;"></div>
         </div>
 
-        <!-- Novo Lançamento -->
         <div class="card no-print">
           <h2>Novo Lançamento</h2>
           <form id="transaction-form">
@@ -322,7 +332,7 @@
         <div class="card">
           <h2>Planos e Teste Grátis de 7 Dias</h2>
           <p style="color: var(--text-secondary); font-size: 0.92rem; margin-bottom: 14px;">
-            Experimente gratuitamente por <strong>7 dias</strong> com alertas de teste e renovação via <strong>WhatsApp</strong>, ou escolha um plano para pagamento via <strong>PIX</strong> ou cartão.
+            Experimente gratuitamente por <strong>7 dias</strong> com alertas de teste e renovação via <strong>WhatsApp e E-mail</strong>, ou escolha um plano para pagamento via <strong>PIX</strong> ou cartão.
           </p>
 
           <div id="trial-status-banner" style="margin-bottom: 18px; padding: 12px 14px; border-radius: 10px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(52, 211, 153, 0.35); color: var(--text-primary); font-size: 0.88rem;">
@@ -364,7 +374,6 @@
             </button>
           </div>
 
-          <!-- Etapa interna de pagamento (exibida ao clicar em Fazer Upgrade) -->
           <div id="checkout-panel" style="display: none; margin-top: 22px; padding-top: 20px; border-top: 1px solid rgba(255, 255, 255, 0.12);">
             <h3 style="margin-bottom: 12px; font-size: 1rem;">Escolha a forma de pagamento</h3>
 
@@ -418,9 +427,7 @@
     </main>
   </div>
 
-  <!-- Fallback OCR local via Tesseract.js (carregamento não bloqueante / sob demanda) -->
   <script>
-    // Opcional para testes locais; em produção, prefira proteger a chave via backend
     window.GEMINI_API_KEY = window.GEMINI_API_KEY || '';
 
     window.ensureTesseractLoaded = function ensureTesseractLoaded() {
@@ -457,6 +464,6 @@
       if (fileInput) fileInput.addEventListener('change', () => { window.ensureTesseractLoaded(); }, { once: true });
     });
   </script>
-  <script src="script.js?v=1.0.3" defer></script>
+  <script src="script.js?v=1.0.5" defer></script>
 </body>
 </html>

@@ -78,7 +78,7 @@ async function sendEmailProvider({ to, subject, text }) {
   const sender = parseSender();
 
   if (!apiKey || !to || !sender.email) {
-    console.log(`[EMAIL SIMULADO] Para: ${to || '-'} | Assunto: ${subject}`);
+    console.warn(`[EMAIL NÃO ENVIADO - CONFIG AUSENTE] Para: ${to || '-'} | Assunto: ${subject}`);
     return {
       ok: false,
       simulated: true,
@@ -121,7 +121,7 @@ async function sendWhatsAppProvider({ toDigits, bodyText }) {
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
 
   if (!token || !phoneNumberId || !toDigits) {
-    console.log(`[WHATSAPP SIMULADO] Para: ${toDigits || '-'} | Msg: ${bodyText}`);
+    console.warn(`[WHATSAPP NÃO ENVIADO - CONFIG AUSENTE] Para: ${toDigits || '-'}`);
     return { ok: false, simulated: true, provider: 'whatsapp_cloud', reason: 'missing_config_or_recipient' };
   }
 
@@ -189,12 +189,12 @@ async function sendAlertNotification({ record, alertType }) {
   const emailStatus = email.ok
     ? 'e-mail enviado (Brevo)'
     : email.simulated
-      ? 'e-mail pendente de BREVO_API_KEY'
+      ? 'e-mail sem BREVO_API_KEY'
       : `e-mail falhou (${email.status || 'erro'})`;
   const waStatus = whatsapp.ok
     ? 'WhatsApp enviado'
     : whatsapp.simulated
-      ? 'WhatsApp não configurado (Meta)'
+      ? 'WhatsApp sem WHATSAPP_TOKEN/ID'
       : `WhatsApp falhou (${whatsapp.status || 'erro'})`;
 
   console.log(
@@ -204,6 +204,7 @@ async function sendAlertNotification({ record, alertType }) {
   return {
     alertType,
     sentAt: new Date().toISOString(),
+    deliveredAny: Boolean(email.ok || whatsapp.ok),
     channelsSummary: `${waStatus} • ${emailStatus}`,
     email,
     whatsapp
@@ -325,6 +326,7 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
     const planSignature = `${planName}:${expiresAt}:${paymentStatus}`;
     let dispatch = {
       skipped: true,
+      deliveredAny: false,
       reason: 'pending_pix_confirmation',
       channelsSummary: 'Aguardando confirmação do PIX para disparar avisos'
     };
@@ -335,10 +337,13 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
           record: recordPayload,
           alertType: 'activation_welcome'
         });
-        recordPayload.alerts.welcomeSentForPlan = planSignature;
+        if (dispatch.deliveredAny) {
+          recordPayload.alerts.welcomeSentForPlan = planSignature;
+        }
       } else {
         dispatch = {
           skipped: true,
+          deliveredAny: true,
           reason: 'already_sent_for_plan',
           channelsSummary: 'Confirmação de ativação já enviada para este plano'
         };
@@ -355,7 +360,9 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
 
     return res.status(200).json({
       ok: true,
-      message: 'Checkout registrado e notificações processadas.',
+      message: dispatch.deliveredAny
+        ? 'Checkout registrado e notificações enviadas.'
+        : 'Checkout registrado, mas provedores de e-mail/WhatsApp não entregaram (verifique variáveis no Render).',
       subscription: recordPayload,
       dispatch
     });
@@ -388,9 +395,11 @@ async function checkExpiringSubscriptions() {
       msRemaining <= oneDayMs
     ) {
       const result = await sendAlertNotification({ record, alertType: 'trial_expiring' });
-      record.alerts = { ...(record.alerts || {}), trialWarningSent: true };
+      if (result.deliveredAny) {
+        record.alerts = { ...(record.alerts || {}), trialWarningSent: true };
+        changed = true;
+      }
       dispatches.push({ id: record.id, alertType: 'trial_expiring', result });
-      changed = true;
     }
 
     if (
@@ -400,9 +409,11 @@ async function checkExpiringSubscriptions() {
       msRemaining <= 3 * oneDayMs
     ) {
       const result = await sendAlertNotification({ record, alertType: 'subscription_renewal' });
-      record.alerts = { ...(record.alerts || {}), renewalWarningSent: true };
+      if (result.deliveredAny) {
+        record.alerts = { ...(record.alerts || {}), renewalWarningSent: true };
+        changed = true;
+      }
       dispatches.push({ id: record.id, alertType: 'subscription_renewal', result });
-      changed = true;
     }
   }
 

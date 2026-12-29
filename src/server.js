@@ -12,6 +12,13 @@ const PUBLIC_DIR = fs.existsSync(path.join(PROJECT_ROOT, 'frontend'))
   : path.join(PROJECT_ROOT, 'src', 'frontend');
 const DATA_DIR = path.join(PROJECT_ROOT, 'data');
 const SUBSCRIPTIONS_FILE = path.join(DATA_DIR, 'subscriptions.json');
+const AUDIT_LOG_FILE = path.join(DATA_DIR, 'subscriptions_audit.json');
+
+const PLAN_PRICING = {
+  monthly: 19.9,
+  annual: 149.9,
+  trial_7d: 0
+};
 
 app.use(cors());
 app.use(express.json({ limit: '1mb' }));
@@ -24,25 +31,51 @@ function ensureStorageFile() {
   if (!fs.existsSync(SUBSCRIPTIONS_FILE)) {
     fs.writeFileSync(SUBSCRIPTIONS_FILE, JSON.stringify([], null, 2), 'utf8');
   }
+  if (!fs.existsSync(AUDIT_LOG_FILE)) {
+    fs.writeFileSync(AUDIT_LOG_FILE, JSON.stringify([], null, 2), 'utf8');
+  }
 }
 
-function readSubscriptions() {
+function readJsonArray(filePath, label) {
   ensureStorageFile();
   try {
-    const raw = fs.readFileSync(SUBSCRIPTIONS_FILE, 'utf8');
+    const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
   } catch (err) {
-    console.error('Erro ao ler subscriptions.json:', err);
+    console.error(`Erro ao ler ${label}:`, err);
     return [];
   }
 }
 
-function writeSubscriptions(records) {
+function writeJsonArrayAtomic(filePath, records) {
   ensureStorageFile();
-  const tmpFile = `${SUBSCRIPTIONS_FILE}.tmp`;
+  const tmpFile = `${filePath}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(records, null, 2), 'utf8');
-  fs.renameSync(tmpFile, SUBSCRIPTIONS_FILE);
+  fs.renameSync(tmpFile, filePath);
+}
+
+function readSubscriptions() {
+  return readJsonArray(SUBSCRIPTIONS_FILE, 'subscriptions.json');
+}
+
+function writeSubscriptions(records) {
+  writeJsonArrayAtomic(SUBSCRIPTIONS_FILE, records);
+}
+
+function appendAuditEvent({ type, email, planId, planName, status, note }) {
+  const logs = readJsonArray(AUDIT_LOG_FILE, 'subscriptions_audit.json');
+  logs.unshift({
+    id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    type,
+    email: email || '',
+    planId: planId || null,
+    planName: planName || '',
+    status: status || '',
+    note: note || '',
+    timestamp: new Date().toISOString()
+  });
+  writeJsonArrayAtomic(AUDIT_LOG_FILE, logs.slice(0, 500));
 }
 
 function normalizePhone(phone) {
@@ -85,9 +118,73 @@ function parseSender() {
 
 function isAuthorizedAdmin(req) {
   const requiredKey = process.env.ADMIN_API_KEY;
-  if (!requiredKey) return true;
+  if (!requiredKey) return false;
   const provided = req.get('x-api-key') || '';
   return provided === requiredKey;
+}
+
+function inferPlanKey(record) {
+  const raw = `${record?.planId || ''} ${record?.planName || ''}`.toLowerCase();
+  if (record?.isTrial || raw.includes('trial') || raw.includes('7')) return 'trial_7d';
+  if (raw.includes('annual') || raw.includes('anual')) return 'annual';
+  return 'monthly';
+}
+
+function computeAdminSummary(records, auditLogs) {
+  const nowMs = Date.now();
+  let activeCount = 0;
+  let trialCount = 0;
+  let pendingPixCount = 0;
+  let optedOutCount = 0;
+  let expiredCount = 0;
+  let monthlySubscribers = 0;
+  let annualSubscribers = 0;
+  let mrrEstimated = 0;
+  let arrEstimated = 0;
+
+  for (const r of records) {
+    const planKey = inferPlanKey(r);
+    const optedOut = r.whatsappConsent === false || r.status === 'opted_out' || r.status === 'canceled';
+    const isPendingPix = r.status === 'pending_pix_confirmation';
+    const expMs = r.expiresAt ? new Date(r.expiresAt).getTime() : NaN;
+    const isExpired = Number.isFinite(expMs) && expMs < nowMs && !r.isTrial;
+
+    if (optedOut) optedOutCount += 1;
+    else if (isPendingPix) pendingPixCount += 1;
+    else if (isExpired) expiredCount += 1;
+    else if (planKey === 'trial_7d') trialCount += 1;
+    else {
+      activeCount += 1;
+      if (planKey === 'annual') {
+        annualSubscribers += 1;
+        arrEstimated += PLAN_PRICING.annual;
+        mrrEstimated += PLAN_PRICING.annual / 12;
+      } else {
+        monthlySubscribers += 1;
+        mrrEstimated += PLAN_PRICING.monthly;
+        arrEstimated += PLAN_PRICING.monthly * 12;
+      }
+    }
+  }
+
+  const joinsCount = auditLogs.filter((e) => e.type === 'join' || e.type === 'activation').length;
+  const exitsCount = auditLogs.filter((e) => e.type === 'exit' || e.type === 'opt_out' || e.type === 'deleted').length;
+
+  return {
+    pricing: PLAN_PRICING,
+    totalRecords: records.length,
+    activeCount,
+    trialCount,
+    pendingPixCount,
+    optedOutCount,
+    expiredCount,
+    monthlySubscribers,
+    annualSubscribers,
+    mrrEstimated: Number(mrrEstimated.toFixed(2)),
+    arrEstimated: Number(arrEstimated.toFixed(2)),
+    joinsCount,
+    exitsCount
+  };
 }
 
 async function sendEmailProvider({ to, subject, text }) {
@@ -358,6 +455,7 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
       mode,
       isTrial,
       status: paymentStatus,
+      planId: body.planId || (isTrial ? 'trial_7d' : 'monthly'),
       planStatus: isTrial ? 'trial_7_days' : 'active_subscription',
       planName,
       startedAt: previous ? previous.startedAt : now.toISOString(),
@@ -402,8 +500,24 @@ app.post('/api/subscriptions/checkout', async (req, res) => {
 
     if (existingIndex >= 0) {
       records[existingIndex] = { ...previous, ...recordPayload };
+      appendAuditEvent({
+        type: 'join',
+        email,
+        planId: recordPayload.planId,
+        planName,
+        status: paymentStatus,
+        note: 'Atualização de plano/checkout'
+      });
     } else {
       records.push(recordPayload);
+      appendAuditEvent({
+        type: 'join',
+        email,
+        planId: recordPayload.planId,
+        planName,
+        status: paymentStatus,
+        note: 'Novo assinante registrado'
+      });
     }
 
     writeSubscriptions(records);
@@ -476,10 +590,93 @@ async function checkExpiringSubscriptions() {
 
 app.get('/api/subscriptions', (req, res) => {
   if (!isAuthorizedAdmin(req)) {
-    return res.status(401).json({ ok: false, error: 'Não autorizado.' });
+    return res.status(401).json({ ok: false, error: 'Não autorizado. Configure ADMIN_API_KEY e envie x-api-key.' });
   }
   const records = readSubscriptions();
-  res.json({ ok: true, count: records.length, subscriptions: records });
+  const auditLogs = readJsonArray(AUDIT_LOG_FILE, 'subscriptions_audit.json');
+  const summary = computeAdminSummary(records, auditLogs);
+  res.json({
+    ok: true,
+    count: records.length,
+    summary,
+    subscriptions: records,
+    audit: auditLogs.slice(0, 100)
+  });
+});
+
+app.post('/api/admin/subscriptions/:id/status', (req, res) => {
+  if (!isAuthorizedAdmin(req)) {
+    return res.status(401).json({ ok: false, error: 'Não autorizado.' });
+  }
+  const { id } = req.params;
+  const nextStatus = String(req.body?.status || '').trim();
+  const allowed = new Set(['active', 'pending_pix_confirmation', 'opted_out', 'canceled']);
+  if (!allowed.has(nextStatus)) {
+    return res.status(400).json({ ok: false, error: 'Status inválido.' });
+  }
+
+  const records = readSubscriptions();
+  const idx = records.findIndex((r) => String(r.id) === String(id));
+  if (idx < 0) {
+    return res.status(404).json({ ok: false, error: 'Assinante não encontrado.' });
+  }
+
+  const target = records[idx];
+  const now = new Date();
+  target.status = nextStatus;
+  target.whatsappConsent = nextStatus === 'active';
+  if (nextStatus === 'active') {
+    const isAnnual = inferPlanKey(target) === 'annual';
+    const days = isAnnual ? 365 : 30;
+    target.isTrial = false;
+    target.expiresAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000).toISOString();
+    appendAuditEvent({
+      type: 'join',
+      email: target.email,
+      planId: target.planId,
+      planName: target.planName,
+      status: nextStatus,
+      note: 'Ativado/confirmado pelo gestor'
+    });
+  } else {
+    appendAuditEvent({
+      type: 'opt_out',
+      email: target.email,
+      planId: target.planId,
+      planName: target.planName,
+      status: nextStatus,
+      note: 'Pausado/cancelado pelo gestor'
+    });
+  }
+  target.updatedAt = now.toISOString();
+  records[idx] = target;
+  writeSubscriptions(records);
+
+  return res.json({ ok: true, subscription: target });
+});
+
+app.delete('/api/admin/subscriptions/:id', (req, res) => {
+  if (!isAuthorizedAdmin(req)) {
+    return res.status(401).json({ ok: false, error: 'Não autorizado.' });
+  }
+  const { id } = req.params;
+  const records = readSubscriptions();
+  const idx = records.findIndex((r) => String(r.id) === String(id));
+  if (idx < 0) {
+    return res.status(404).json({ ok: false, error: 'Assinante não encontrado.' });
+  }
+  const [removed] = records.splice(idx, 1);
+  writeSubscriptions(records);
+  appendAuditEvent({
+    type: 'deleted',
+    email: removed.email,
+    planId: removed.planId,
+    planName: removed.planName,
+    status: 'deleted',
+    note: 'Removido pelo gestor'
+  });
+
+  return res.json({ ok: true, removedId: removed.id });
 });
 
 app.post('/api/subscriptions/check-alerts', async (req, res) => {

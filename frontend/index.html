@@ -159,6 +159,9 @@
     }
 
     @media (max-width: 768px) {
+      .sidebar-header {
+        display: none !important;
+      }
       .topbar {
         padding: 10px 12px !important;
       }
@@ -184,24 +187,13 @@
           <button type="button" class="nav-item" data-section="transactions-section">Lançamentos</button>
           <button type="button" class="nav-item" data-section="installments-section">Parcelados</button>
           <button type="button" class="nav-item" data-section="goals-section">Metas</button>
-          <button
-            type="button"
-            id="nav-plans-upgrade-btn"
-            class="nav-item"
-            data-section="plans-section"
-            style="display: flex; align-items: center; justify-content: space-between; gap: 8px;"
-          >
-            <span>Planos</span>
-            <span style="background: linear-gradient(135deg, #f59e0b, #ea580c); color: #111827; font-size: 0.72rem; font-weight: 800; padding: 3px 8px; border-radius: 999px; letter-spacing: 0.04em;">
-              Upgrade
-            </span>
-          </button>
+          <button type="button" class="nav-item" data-section="plans-section">Planos</button>
           <button type="button" id="nav-admin-btn" class="nav-item" data-section="admin-section" data-admin-unlocked="false">Admin</button>
         </nav>
       </div>
 
       <div id="sidebar-footer" class="sidebar-footer">
-        <button type="button" id="logout-btn" class="btn-secondary" style="width: 100%;">Limpar sessão</button>
+        <button type="button" id="logout-btn" class="btn-secondary" style="width: 100%;">Encerrar sessão</button>
       </div>
     </aside>
 
@@ -211,7 +203,6 @@
         <span id="topbar-summary-chip" style="font-size: 0.8rem; color: var(--text-secondary); font-weight: 600;">ERP Pessoal &amp; Assinaturas</span>
       </header>
 
-      <!-- Dashboard -->
       <section id="dashboard-section" class="app-section" style="display: flex;">
         <div id="home-subscription-banner" class="card no-print" style="margin-bottom: 14px; padding: 12px 16px; border: 1px solid rgba(56, 189, 248, 0.35); background: rgba(14, 165, 233, 0.10);">
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
@@ -222,7 +213,6 @@
             </div>
             <button type="button" id="home-sub-action-btn" class="btn-secondary" style="padding: 6px 12px; font-size: 0.8rem;">Gerenciar plano</button>
           </div>
-          <div id="home-sub-dispatch-info" style="margin-top: 6px; font-size: 0.78rem; color: var(--text-secondary);"></div>
         </div>
 
         <div class="dashboard-quick-voice no-print">
@@ -338,7 +328,6 @@
         </div>
       </section>
 
-      <!-- Lançamentos -->
       <section id="transactions-section" class="app-section" style="display: none;">
         <div class="card">
           <div class="section-header-row" style="margin-bottom: 10px;">
@@ -383,7 +372,6 @@
         </div>
       </section>
 
-      <!-- Parcelados -->
       <section id="installments-section" class="app-section" style="display: none;">
         <div class="card">
           <div class="section-header-row">
@@ -396,7 +384,6 @@
         </div>
       </section>
 
-      <!-- Metas -->
       <section id="goals-section" class="app-section" style="display: none;">
         <div class="card">
           <h2>Metas Financeiras &amp; Limite Mensal</h2>
@@ -415,7 +402,6 @@
         </div>
       </section>
 
-      <!-- Planos -->
       <section id="plans-section" class="app-section" style="display: none;">
         <div class="card">
           <h2>Planos e Assinatura</h2>
@@ -469,7 +455,6 @@
         </div>
       </section>
 
-      <!-- Admin -->
       <section id="admin-section" class="app-section" style="display: none;">
         <div class="card">
           <div class="section-header-row" style="margin-bottom: 14px;">
@@ -607,6 +592,6 @@
       return window.__tesseractLoadingPromise;
     };
   </script>
-  <script src="script.js?v=1.1.0" defer></script>
+  <script src="script.js?v=1.2.0" defer></script>
 </body>
 </html>

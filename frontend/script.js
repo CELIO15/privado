@@ -5,7 +5,6 @@
   const SESSION_KEY = 'meu_financeiro_session_v1';
   const ADMIN_KEY_STORAGE = 'meu_financeiro_admin_key_v1';
   const SUBSCRIPTION_ENDPOINT = '/api/subscriptions/checkout';
-  const LGPD_POLICY_VERSION = '1.0';
 
   const EXAMPLE_EMAILS = new Set([
     'cliente@exemplo.com',
@@ -13,16 +12,6 @@
     'voce@dominio.com',
     'seu@email.com'
   ]);
-
-  const GOAL_PRESETS = [
-    'Reserva de emergência',
-    'Viagem',
-    'Carro próprio',
-    'Casa própria',
-    'Quitar dívidas',
-    'Estudos / Curso',
-    'Setup / Equipamento'
-  ];
 
   const PLAN_RULES = {
     trial_7d: { id: 'trial_7d', label: 'Teste Grátis (7 Dias)', priceBRL: 0, durationDays: 7, alertOnDay: 6, summary: '7 dias grátis com aviso no 6º dia.' },
@@ -137,12 +126,6 @@
     const [user, domain] = s.split('@');
     if (!user || !domain) return '***';
     return `${user.slice(0, 2)}***@${domain}`;
-  }
-
-  function maskPhoneForUI(phone) {
-    const d = normalizePhoneBR(phone);
-    if (d.length < 4) return '***';
-    return `••••${d.slice(-4)}`;
   }
 
   function parseCurrencyInput(raw) {
@@ -321,9 +304,9 @@
     const daysToExp = diffDaysISO(today, sub.expirationDate);
     const daysToAlert = diffDaysISO(today, sub.alertDate);
     if (daysToExp < 0) return { tone: 'danger', badge: 'Vencido', message: `${sub.planLabel} venceu em ${formatDateBR(sub.expirationDate)}. Renove ou faça upgrade para continuar.` };
-    if (optedOut) return { tone: 'muted', badge: 'Avisos pausados', message: `${sub.planLabel} • Vence em ${formatDateBR(sub.expirationDate)} • Avisos LGPD revogados.` };
+    if (optedOut) return { tone: 'muted', badge: 'Avisos pausados', message: `${sub.planLabel} • Vence em ${formatDateBR(sub.expirationDate)}.` };
     if (daysToAlert <= 0) return { tone: 'warn', badge: 'Alerta de vencimento', message: `Atenção: seu ${sub.planLabel} vence em ${daysToExp} dia(s) (${formatDateBR(sub.expirationDate)}).` };
-    return { tone: 'ok', badge: 'Ativo', message: `${sub.planLabel} ativo • Vencimento em ${formatDateBR(sub.expirationDate)} • Alerta em ${formatDateBR(sub.alertDate)}.` };
+    return { tone: 'ok', badge: 'Ativo', message: `${sub.planLabel} ativo • Vencimento em ${formatDateBR(sub.expirationDate)}.` };
   }
 
   function renderHomeSubscriptionAlert() {
@@ -331,7 +314,6 @@
     const badgeEl = document.getElementById('home-sub-badge');
     const textEl = document.getElementById('home-sub-text');
     const countdownEl = document.getElementById('home-trial-countdown');
-    const infoEl = document.getElementById('home-sub-dispatch-info');
     if (!banner || !badgeEl || !textEl) return;
 
     const meta = getSubscriptionAlertMeta(state.subscription);
@@ -357,13 +339,6 @@
       } else {
         countdownEl.style.display = 'none';
       }
-    }
-
-    if (infoEl) {
-      const contact = state.subscription?.contact;
-      const contactPart = contact ? `Destino: ${maskPhoneForUI(contact.whatsapp)} / ${maskEmailForUI(contact.email)}` : 'Sem contato ativado ainda.';
-      const dispatchSummary = state.lastNotificationDispatch?.channelsSummary;
-      infoEl.textContent = dispatchSummary ? `${contactPart} • ${dispatchSummary}` : contactPart;
     }
   }
 
@@ -661,9 +636,6 @@
     if (!plansSection || document.getElementById('checkout-contact-box')) return;
     const card = plansSection.querySelector('.card');
     if (!card) return;
-    const session = getSessionUser() || {};
-    const initialEmail = EXAMPLE_EMAILS.has(String(session.email || '').toLowerCase()) ? '' : String(session.email || '');
-    const initialPhone = formatPhoneBRInput(session.phone || '');
 
     const box = document.createElement('div');
     box.id = 'checkout-contact-box';
@@ -672,11 +644,11 @@
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;">
         <div class="form-group" style="margin:0;">
           <label for="checkout-email">E-mail para avisos *</label>
-          <input id="checkout-email" type="email" autocomplete="email" placeholder="voce@dominio.com" value="${escapeHtml(initialEmail)}" />
+          <input id="checkout-email" type="email" autocomplete="off" placeholder="Digite o e-mail do assinante" value="" />
         </div>
         <div class="form-group" style="margin:0;">
           <label for="checkout-whatsapp">WhatsApp (DDD + número) *</label>
-          <input id="checkout-whatsapp" type="tel" inputmode="numeric" autocomplete="tel" placeholder="(11) 99999-9999" value="${escapeHtml(initialPhone)}" />
+          <input id="checkout-whatsapp" type="tel" inputmode="numeric" autocomplete="off" placeholder="(11) 99999-9999" value="" />
         </div>
       </div>
       <div id="checkout-contact-feedback" style="display:none;margin-top:10px;border:1px solid rgba(148,163,184,0.35);border-radius:8px;padding:8px 10px;font-size:0.8rem;font-weight:600;"></div>
@@ -704,7 +676,7 @@
       return { ok: false, error: msg };
     }
     checkoutContactValidated = true;
-    if (fb) { fb.style.display = 'block'; fb.style.color = '#6ee7b7'; fb.textContent = `Contato validado: ${maskEmailForUI(email)} • ${maskPhoneForUI(phone)}`; }
+    if (fb) { fb.style.display = 'block'; fb.style.color = '#6ee7b7'; fb.textContent = 'Contato validado para envio do aviso.'; }
     return { ok: true, email, phone };
   }
 
@@ -738,12 +710,10 @@
       startDate,
       alertDate: addDaysISO(startDate, rule.alertOnDay),
       expirationDate: addDaysISO(startDate, rule.durationDays),
-      contact: { email: contact.email, whatsapp: contact.phone },
       notifications: { whatsappEnabled: true, emailEnabled: true, optedOut: false }
     };
 
     state.subscription = record;
-    setSessionUser({ ...(getSessionUser() || {}), email: contact.email, phone: contact.phone });
     saveState();
 
     const { res, data } = await fetchJsonWithTimeout(SUBSCRIPTION_ENDPOINT, {
@@ -773,8 +743,17 @@
       state.lastNotificationDispatch = data.dispatch;
       saveState();
     }
+
+    const emailEl = document.getElementById('checkout-email');
+    const phoneEl = document.getElementById('checkout-whatsapp');
+    const fbEl = document.getElementById('checkout-contact-feedback');
+    if (emailEl) emailEl.value = '';
+    if (phoneEl) phoneEl.value = '';
+    if (fbEl) { fbEl.style.display = 'none'; fbEl.textContent = ''; }
+    checkoutContactValidated = false;
+
     renderAll();
-    notifyUser(res.ok ? (data.message || `${record.planLabel} registrado.`) : (data.error || 'Salvo localmente; tente sincronizar novamente.'), 4500);
+    notifyUser(res.ok ? (data.message || `${record.planLabel} registrado.`) : (data.error || 'Não foi possível sincronizar agora.'), 4500);
   }
 
   function renderSubscriptionsSection() {
@@ -803,7 +782,7 @@
     const sub = state.subscription;
     statusCard.innerHTML = `
       <div style="border:1px solid rgba(148,163,184,0.2);border-radius:10px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:0.82rem;">
-        <span><strong>${escapeHtml(sub.planLabel)}</strong> • ${maskPhoneForUI(sub.contact?.whatsapp)} / ${maskEmailForUI(sub.contact?.email)}</span>
+        <span><strong>${escapeHtml(sub.planLabel)}</strong> • Vencimento ${escapeHtml(formatDateBR(sub.expirationDate))}</span>
         <button type="button" id="erase-local-sub-btn" style="background:transparent;border:none;color:#f87171;text-decoration:underline;cursor:pointer;">Apagar dados locais</button>
       </div>
     `;
@@ -962,7 +941,18 @@
 
     document.getElementById('home-sub-action-btn')?.addEventListener('click', () => switchSection('plans-section'));
     document.getElementById('toggle-balance-btn')?.addEventListener('click', () => { state.hideBalance = !state.hideBalance; saveState(); renderAll(); });
-    document.getElementById('logout-btn')?.addEventListener('click', () => { setSessionUser(null); notifyUser('Sessão local limpa.', 2500); });
+
+    document.getElementById('logout-btn')?.addEventListener('click', () => {
+      setSessionUser(null);
+      setAdminApiKey('');
+      state.subscription = null;
+      state.lastNotificationDispatch = null;
+      saveState();
+      document.getElementById('nav-admin-btn')?.setAttribute('data-admin-unlocked', 'false');
+      switchSection('dashboard-section');
+      renderAll();
+      notifyUser('Sessão encerrada e dados locais limpos.', 2500);
+    });
 
     document.getElementById('open-checkout-btn')?.addEventListener('click', () => {
       const el = document.getElementById('checkout-panel');

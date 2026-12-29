@@ -62,7 +62,6 @@ app.use(
 app.use(express.json({ limit: '512kb' }));
 app.use(express.static(PUBLIC_DIR));
 
-// Fila por arquivo para evitar race conditions em leituras/escritas concorrentes
 const fileLocks = new Map();
 function withFileLock(filePath, fn) {
   const prev = fileLocks.get(filePath) || Promise.resolve();
@@ -74,7 +73,6 @@ function withFileLock(filePath, fn) {
   return next;
 }
 
-// Rate limiter simples em memória com limpeza periódica
 const rateBuckets = new Map();
 function createRateLimiter({ windowMs, max, keyPrefix }) {
   return (req, res, next) => {
@@ -412,7 +410,7 @@ function buildMessage(record, alertType) {
 
 async function sendAlertNotification({ record, alertType }) {
   if (!record.whatsappConsent) {
-    return { skipped: true, reason: 'lgpd_consent_missing', channelsSummary: 'Avisos pausados (LGPD)' };
+    return { skipped: true, reason: 'lgpd_consent_missing', channelsSummary: 'Avisos pausados' };
   }
 
   const { subject, body, templateParams } = buildMessage(record, alertType);

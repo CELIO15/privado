@@ -736,6 +736,8 @@ setInterval(() => {
   });
 }, 60 * 60 * 1000);
 
+console.log('BUILD_MARK=ADMIN_V1');
+
 app.listen(PORT, () => {
   ensureStorageFile();
   console.log(`Servidor rodando na porta ${PORT} | Servindo estáticos de: ${PUBLIC_DIR}`);

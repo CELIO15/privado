@@ -30,6 +30,35 @@
     #confirm-card-btn:active {
       transform: translateY(0);
     }
+
+    .summary-card.revenue-accumulated {
+      border-color: rgba(56, 189, 248, 0.38);
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.14), rgba(15, 23, 42, 0.65));
+    }
+
+    .revenue-timeline-bar {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+
+    .revenue-period-btn {
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      background: rgba(15, 23, 42, 0.55);
+      color: var(--text-secondary);
+      font-size: 0.72rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .revenue-period-btn.active {
+      background: rgba(56, 189, 248, 0.22);
+      border-color: #38bdf8;
+      color: #e0f2fe;
+    }
   </style>
 </head>
 <body>
@@ -73,7 +102,7 @@
           <label style="display: flex; align-items: flex-start; gap: 8px; font-size: 0.85rem; color: var(--text-secondary); cursor: pointer; line-height: 1.4;">
             <input id="reg-whatsapp-consent" type="checkbox" style="margin-top: 3px; width: auto;" required />
             <span>
-              Aceito receber alertas no WhatsApp e e-mail sobre meu teste grátis de 7 dias e lembretes de renovação da assinatura, conforme a política de privacidade.
+              Aceito receber alertas no WhatsApp e e-mail sobre meu teste grátis e lembretes de renovação da assinatura, conforme a política de privacidade.
             </span>
           </label>
         </div>
@@ -131,6 +160,7 @@
               <span id="home-sub-text" style="font-size: 0.88rem; color: var(--text-primary); font-weight: 600;">
                 Verificando status da assinatura e avisos...
               </span>
+              <span id="home-trial-countdown" style="display: none; padding: 2px 9px; border-radius: 999px; font-size: 0.76rem; font-weight: 800; background: rgba(16, 185, 129, 0.2); border: 1px solid rgba(52, 211, 153, 0.55); color: #6ee7b7;"></span>
             </div>
             <button type="button" id="home-sub-action-btn" class="btn-secondary" style="padding: 6px 12px; font-size: 0.8rem;">
               Gerenciar plano
@@ -185,6 +215,20 @@
           <div class="summary-card investment">
             <span>INVESTIMENTOS</span>
             <strong id="investment-value">R$ 0,00</strong>
+          </div>
+
+          <div class="summary-card revenue-accumulated">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+              <span>RECEITA ACUMULADA</span>
+              <small id="revenue-period-label" style="color: #7dd3fc; font-size: 0.74rem; font-weight: 700;">Geral</small>
+            </div>
+            <strong id="revenue-accumulated-value">R$ 0,00</strong>
+            <div class="revenue-timeline-bar no-print" role="group" aria-label="Filtro de linha do tempo da receita">
+              <button type="button" class="revenue-period-btn active" data-period="all">Geral</button>
+              <button type="button" class="revenue-period-btn" data-period="year">Ano</button>
+              <button type="button" class="revenue-period-btn" data-period="month">Mês</button>
+              <button type="button" class="revenue-period-btn" data-period="day">Dia</button>
+            </div>
           </div>
         </div>
 
@@ -330,19 +374,20 @@
       <!-- Seção Planos -->
       <section id="plans-section" class="app-section" style="display: none;">
         <div class="card">
-          <h2>Planos e Teste Grátis de 7 Dias</h2>
+          <h2>Planos e Assinatura</h2>
           <p style="color: var(--text-secondary); font-size: 0.92rem; margin-bottom: 14px;">
-            Experimente gratuitamente por <strong>7 dias</strong> com alertas de teste e renovação via <strong>WhatsApp e E-mail</strong>, ou escolha um plano para pagamento via <strong>PIX</strong> ou cartão.
+            Ative seu período de avaliação com avisos por <strong>WhatsApp e E-mail</strong>, ou faça upgrade via <strong>PIX</strong> ou cartão.
           </p>
 
-          <div id="trial-status-banner" style="margin-bottom: 18px; padding: 12px 14px; border-radius: 10px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(52, 211, 153, 0.35); color: var(--text-primary); font-size: 0.88rem;">
-            <strong id="trial-status-text">Teste grátis de 7 dias disponível para ativação.</strong>
+          <div id="trial-status-banner" style="margin-bottom: 18px; padding: 12px 14px; border-radius: 10px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(52, 211, 153, 0.35); color: var(--text-primary); font-size: 0.88rem; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <strong id="trial-status-text">Período gratuito disponível para ativação.</strong>
+            <span id="plans-trial-countdown" style="font-size: 0.8rem; font-weight: 800; color: #6ee7b7;"></span>
           </div>
 
           <div class="plan-options" style="margin-bottom: 18px;">
             <label class="plan-card">
               <input type="radio" name="plan" value="trial_7_days" checked />
-              <span>Teste Grátis (7 Dias)</span>
+              <span>Avaliação Gratuita</span>
             </label>
             <label class="plan-card">
               <input type="radio" name="plan" value="mensal" />
@@ -464,6 +509,6 @@
       if (fileInput) fileInput.addEventListener('change', () => { window.ensureTesseractLoaded(); }, { once: true });
     });
   </script>
-  <script src="script.js?v=1.0.5" defer></script>
+  <script src="script.js?v=1.0.7" defer></script>
 </body>
 </html>

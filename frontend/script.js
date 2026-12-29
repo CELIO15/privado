@@ -51,7 +51,7 @@
   let voiceTranscriptBuffer = '';
   let lastReceiptSignature = '';
   let lastReceiptTimestamp = 0;
-  const pendingCheckoutPlanKey = null;
+  let pendingCheckoutPlanKey = null;
   let isScanningReceipt = false;
   let checkoutContactValidated = false;
 
@@ -60,6 +60,7 @@
     goals: [],
     monthlyLimit: 0,
     hideBalance: false,
+    revenuePeriod: 'all',
     filterStartDate: '',
     filterEndDate: '',
     subscription: null,
@@ -71,7 +72,9 @@
   const state = loadState();
 
   function todayISO() {
-    return new Date().toISOString().slice(0, 10);
+    const now = new Date();
+    const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
+    return local.toISOString().slice(0, 10);
   }
 
   function addDaysISO(isoDate, days) {
@@ -196,6 +199,9 @@
 
   function sanitizeLoadedState(loaded) {
     const merged = { ...defaultState(), ...(loaded || {}) };
+    if (!['all', 'year', 'month', 'day'].includes(merged.revenuePeriod)) {
+      merged.revenuePeriod = 'all';
+    }
     const subEmail = String(merged.subscription?.contact?.email ?? '').trim().toLowerCase();
     if (subEmail && EXAMPLE_EMAILS.has(subEmail)) {
       merged.subscription = {
@@ -211,9 +217,8 @@
 
   function loadState() {
     try {
-      const session = getSessionUser();
-      const key = session && session.email ? `${STORAGE_KEY}:${String(session.email).toLowerCase()}` : STORAGE_KEY;
-      const raw = localStorage.getItem(key) || localStorage.getItem(STORAGE_KEY);
+      const key = getUserStorageKey();
+      const raw = localStorage.getItem(key);
       if (!raw) return defaultState();
       return sanitizeLoadedState(JSON.parse(raw));
     } catch (_) {
@@ -224,7 +229,6 @@
   function saveState() {
     try {
       localStorage.setItem(getUserStorageKey(), JSON.stringify(state));
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (err) {
       console.warn('Falha ao salvar estado local:', err);
     }
@@ -281,6 +285,67 @@
 
     const balance = income - expense - investment;
     return { income, expense, investment, balance, referenceIncome: income };
+  }
+
+  function computeAccumulatedRevenue(period = state.revenuePeriod) {
+    const today = todayISO();
+    const yearPrefix = today.slice(0, 4);
+    const monthPrefix = today.slice(0, 7);
+    let total = 0;
+    let count = 0;
+
+    for (const tx of state.transactions || []) {
+      if (tx.type !== 'income') continue;
+      const d = String(tx.date || '').slice(0, 10);
+      if (period === 'year' && !d.startsWith(yearPrefix)) continue;
+      if (period === 'month' && !d.startsWith(monthPrefix)) continue;
+      if (period === 'day' && d !== today) continue;
+      total += Number(tx.amount) || 0;
+      count += 1;
+    }
+
+    const labels = {
+      all: 'Geral',
+      year: `Ano ${yearPrefix}`,
+      month: `Mês ${formatDateBR(today).slice(3)}`,
+      day: `Hoje (${formatDateBR(today)})`
+    };
+
+    return {
+      total: Number(total.toFixed(2)),
+      count,
+      label: labels[period] || 'Geral'
+    };
+  }
+
+  function getTrialCountdownInfo(sub) {
+    if (!sub || sub.status === 'pending_pix_confirmation') return null;
+    if (sub.planId !== 'trial_7d' && sub.paymentMethod !== 'trial') return null;
+
+    const today = todayISO();
+    const daysLeft = diffDaysISO(today, sub.expirationDate);
+    if (daysLeft < 0) {
+      return {
+        expired: true,
+        daysLeft: 0,
+        badgeText: 'Teste encerrado',
+        detailText: `Venceu em ${formatDateBR(sub.expirationDate)}`
+      };
+    }
+    if (daysLeft === 0) {
+      return {
+        expired: false,
+        daysLeft: 0,
+        badgeText: 'Vence hoje',
+        detailText: 'Último dia do teste grátis'
+      };
+    }
+    return {
+      expired: false,
+      daysLeft,
+      badgeText: `${daysLeft} ${daysLeft === 1 ? 'dia restante' : 'dias restantes'}`,
+      detailText: `Vence em ${formatDateBR(sub.expirationDate)}`
+    };
   }
 
   function renderAuthVisibility() {
@@ -489,6 +554,7 @@
     const banner = document.getElementById('home-subscription-banner');
     const badgeEl = document.getElementById('home-sub-badge');
     const textEl = document.getElementById('home-sub-text');
+    const countdownEl = document.getElementById('home-trial-countdown');
     const infoEl = document.getElementById('home-sub-dispatch-info');
     if (!banner || !badgeEl || !textEl) return;
 
@@ -506,6 +572,18 @@
     badgeEl.style.background = palette.badge;
     badgeEl.textContent = meta.badge;
     textEl.textContent = meta.message;
+
+    const countdown = getTrialCountdownInfo(state.subscription);
+    if (countdownEl) {
+      if (countdown) {
+        countdownEl.style.display = 'inline-flex';
+        countdownEl.textContent = countdown.badgeText;
+        countdownEl.style.color = countdown.expired ? '#fca5a5' : countdown.daysLeft <= 1 ? '#fde68a' : '#6ee7b7';
+        countdownEl.style.borderColor = countdown.expired ? 'rgba(248,113,113,0.5)' : countdown.daysLeft <= 1 ? 'rgba(251,191,36,0.5)' : 'rgba(52,211,153,0.55)';
+      } else {
+        countdownEl.style.display = 'none';
+      }
+    }
 
     if (infoEl) {
       const dispatchSummary = state.lastNotificationDispatch?.channelsSummary;
@@ -529,6 +607,13 @@
     setTxt('income-value', mask(income));
     setTxt('expense-value', mask(expense));
     setTxt('investment-value', mask(investment));
+
+    const revenue = computeAccumulatedRevenue(state.revenuePeriod);
+    setTxt('revenue-accumulated-value', mask(revenue.total));
+    setTxt('revenue-period-label', revenue.label);
+    document.querySelectorAll('.revenue-period-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.period === state.revenuePeriod);
+    });
 
     const ref = Number(state.monthlyLimit) > 0 ? Number(state.monthlyLimit) : 0;
     const pct = ref > 0 ? Math.min(100, Math.max(0, Math.round((expense / ref) * 100))) : 0;
@@ -1170,7 +1255,7 @@
     const alertDate = addDaysISO(startDate, rule.alertOnDay);
     const cleanEmail = String(email ?? '').trim().toLowerCase();
     const cleanPhone = normalizePhoneBR(phone);
-    const method = paymentMethod === 'pix' ? 'pix' : 'card';
+    const method = paymentMethod === 'pix' ? 'pix' : paymentMethod === 'trial' ? 'trial' : 'card';
 
     return {
       subscriptionId: `sub_${Date.now()}`,
@@ -1240,8 +1325,8 @@
     if (!sub) {
       return {
         tone: 'info',
-        badge: 'Teste disponível',
-        message: 'Teste grátis de 7 dias disponível para ativação.'
+        badge: 'Disponível',
+        message: 'Período gratuito de 7 dias disponível para ativação.'
       };
     }
 
@@ -1291,11 +1376,17 @@
 
   function renderSubscriptionsSection() {
     const banner = document.getElementById('trial-status-text');
+    const countdownEl = document.getElementById('plans-trial-countdown');
     const sub = state.subscription;
     const alertMeta = getSubscriptionAlertMeta(sub);
 
     if (banner) {
       banner.textContent = alertMeta.message;
+    }
+
+    if (countdownEl) {
+      const countdown = getTrialCountdownInfo(sub);
+      countdownEl.textContent = countdown ? `${countdown.badgeText} • ${countdown.detailText}` : '';
     }
 
     const plansSection = document.getElementById('plans-section');
@@ -1346,10 +1437,11 @@
     const optedOut = Boolean(sub.notifications && sub.notifications.optedOut);
     const isPendingPix = sub.status === 'pending_pix_confirmation';
     const dispatchText = state.lastNotificationDispatch?.channelsSummary ? ` • ${state.lastNotificationDispatch.channelsSummary}` : '';
+    const methodLabel = sub.paymentMethod === 'pix' ? 'Pix' : sub.paymentMethod === 'trial' ? 'Avaliação' : 'Cartão';
 
     statusCard.innerHTML = `
       <div style="border:1px solid rgba(148,163,184,0.2);border-radius:10px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:0.8rem;">
-        <span><strong>${escapeHtml(sub.planLabel)}</strong> (${sub.paymentMethod === 'pix' ? 'Pix' : 'Cartão'} • ${isPendingPix ? 'Aguardando confirmação' : 'Ativo'}) • ${maskPhoneForUI(sub.contact?.whatsapp)} / ${maskEmailForUI(sub.contact?.email)}${escapeHtml(dispatchText)}</span>
+        <span><strong>${escapeHtml(sub.planLabel)}</strong> (${methodLabel} • ${isPendingPix ? 'Aguardando confirmação' : 'Ativo'}) • ${maskPhoneForUI(sub.contact?.whatsapp)} / ${maskEmailForUI(sub.contact?.email)}${escapeHtml(dispatchText)}</span>
         <div style="display:flex;gap:10px;align-items:center;">
           ${isPendingPix ? '<button type="button" id="confirm-pix-paid-btn" class="btn-primary" style="padding:4px 10px;font-size:0.76rem;">Confirmar pagamento PIX</button>' : ''}
           ${!optedOut ? '<button type="button" id="revoke-lgpd-consent-btn" style="background:transparent;border:none;color:#fbbf24;text-decoration:underline;cursor:pointer;">Revogar avisos</button>' : ''}
@@ -1645,7 +1737,7 @@
         totalInstallments,
         installmentNumber: totalInstallments > 1 ? i : 1,
         installmentGroupId: groupId,
-        isPaid: totalInstallments > 1 ? i === 1 : true
+        isPaid: false
       });
     }
 
@@ -1679,6 +1771,14 @@
   function bindEvents() {
     document.querySelectorAll('.nav-item[data-section]').forEach((btn) => {
       btn.addEventListener('click', () => switchSection(btn.dataset.section));
+    });
+
+    document.querySelectorAll('.revenue-period-btn[data-period]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.revenuePeriod = btn.dataset.period || 'all';
+        saveState();
+        renderDashboard();
+      });
     });
 
     document.getElementById('home-sub-action-btn')?.addEventListener('click', () => {
@@ -1762,7 +1862,7 @@
     });
 
     document.getElementById('start-trial-7d-btn')?.addEventListener('click', () => {
-      activatePlanFlow('trial_7d', 'card', { pendingConfirmation: false });
+      activatePlanFlow('trial_7d', 'trial', { pendingConfirmation: false });
     });
 
     document.getElementById('copy-pix-btn')?.addEventListener('click', async () => {

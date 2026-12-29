@@ -3,13 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Meu Financeiro</title>
+  <title>Meu Financeiro — ERP Financeiro</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
   <style>
-    /* Destaque principal da marca: Meu Financeiro (blindado contra styles.css) */
     .brand-wordmark {
       font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif !important;
       font-weight: 800 !important;
@@ -20,45 +19,45 @@
     .topbar {
       display: flex !important;
       align-items: center !important;
+      justify-content: space-between !important;
       gap: 12px !important;
+      flex-wrap: wrap !important;
     }
 
     .topbar .brand-wordmark {
       display: inline-flex !important;
       align-items: center !important;
       gap: 10px !important;
-      font-size: clamp(1.85rem, 3.2vw, 2.55rem) !important;
+      font-size: clamp(1.35rem, 2.8vw, 2.35rem) !important;
       background: linear-gradient(135deg, #ffffff 0%, #bae6fd 52%, #38bdf8 100%) !important;
       -webkit-background-clip: text !important;
       background-clip: text !important;
       color: transparent !important;
-      filter: drop-shadow(0 6px 20px rgba(56, 189, 248, 0.32)) !important;
+      filter: drop-shadow(0 6px 20px rgba(56, 189, 248, 0.28)) !important;
       margin: 0 !important;
     }
 
     .topbar .brand-wordmark::before {
       content: "";
-      width: 11px;
-      height: 32px;
+      width: 9px;
+      height: 26px;
       border-radius: 999px;
       background: linear-gradient(180deg, #38bdf8 0%, #10b981 100%);
-      box-shadow: 0 0 14px rgba(56, 189, 248, 0.55);
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.5);
       flex-shrink: 0;
     }
 
     .sidebar-header .brand-wordmark {
-      font-size: 1.18rem !important;
+      font-size: 1.12rem !important;
       color: #ffffff !important;
       text-transform: uppercase !important;
       letter-spacing: 0.05em !important;
-      text-shadow: 0 2px 14px rgba(56, 189, 248, 0.4) !important;
       margin: 0 !important;
     }
 
-    .auth-card .brand-wordmark {
-      font-size: 2.1rem !important;
-      color: #ffffff !important;
-      margin: 0 0 6px !important;
+    #nav-admin-btn[data-admin-unlocked="false"],
+    #nav-admin-btn:not([data-admin-unlocked="true"]) {
+      display: none !important;
     }
 
     #confirm-card-btn {
@@ -72,18 +71,6 @@
       padding: 12px 22px !important;
       width: 100%;
       cursor: pointer;
-      box-shadow: 0 6px 20px rgba(16, 185, 129, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.35) !important;
-      transition: transform 0.18s ease, box-shadow 0.18s ease, filter 0.18s ease !important;
-    }
-
-    #confirm-card-btn:hover {
-      filter: brightness(1.1);
-      transform: translateY(-1px);
-      box-shadow: 0 8px 24px rgba(52, 211, 153, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.45) !important;
-    }
-
-    #confirm-card-btn:active {
-      transform: translateY(0);
     }
 
     .summary-card.revenue-accumulated {
@@ -115,9 +102,27 @@
       color: #e0f2fe;
     }
 
+    .erp-toolbar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+
+    .erp-input,
+    .erp-select {
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.32);
+      background: rgba(2, 6, 23, 0.58);
+      color: #f8fafc;
+      font-size: 0.84rem;
+    }
+
     .admin-kpis {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
       gap: 12px;
       margin-bottom: 16px;
     }
@@ -142,69 +147,39 @@
       font-size: 1.15rem;
       color: var(--text-primary);
     }
+
+    .table-responsive {
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    :is(button, input, select, a):focus-visible {
+      outline: 2px solid #38bdf8;
+      outline-offset: 2px;
+    }
+
+    @media (max-width: 768px) {
+      .topbar {
+        padding: 10px 12px !important;
+      }
+      .summary-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+      }
+    }
   </style>
 </head>
 <body>
-  <!-- Tela de Autenticação -->
-  <div id="auth-screen" class="auth-container" style="display: none;">
-    <div class="auth-card">
-      <h1 class="brand-wordmark">Meu Financeiro</h1>
-      <p>Acesse sua conta para gerenciar seus lançamentos e metas.</p>
+  <div id="auth-screen" class="auth-container" style="display: none;"></div>
 
-      <form id="login-form">
-        <div class="form-group" style="margin-bottom: 12px;">
-          <label for="login-email">E-mail</label>
-          <input id="login-email" type="email" placeholder="seu@email.com" required />
-        </div>
-        <div class="form-group" style="margin-bottom: 16px;">
-          <label for="login-password">Senha</label>
-          <input id="login-password" type="password" placeholder="••••••••" required />
-        </div>
-        <button type="submit" class="btn-primary" style="width: 100%; margin-bottom: 10px;">Entrar</button>
-        <button type="button" id="show-register-btn" class="btn-secondary" style="width: 100%;">Criar conta</button>
-      </form>
-
-      <form id="register-form" style="display: none;">
-        <div class="form-group" style="margin-bottom: 12px;">
-          <label for="reg-name">Nome</label>
-          <input id="reg-name" type="text" placeholder="Seu nome" required />
-        </div>
-        <div class="form-group" style="margin-bottom: 12px;">
-          <label for="reg-email">E-mail</label>
-          <input id="reg-email" type="email" placeholder="seu@email.com" required />
-        </div>
-        <div class="form-group" style="margin-bottom: 12px;">
-          <label for="reg-password">Senha</label>
-          <input id="reg-password" type="password" placeholder="Crie uma senha" required />
-        </div>
-        <div class="form-group" style="margin-bottom: 12px;">
-          <label for="reg-phone">WhatsApp / Telefone (com DDD)</label>
-          <input id="reg-phone" type="tel" placeholder="(11) 99999-9999" required />
-        </div>
-        <div class="form-group" style="margin-bottom: 16px;">
-          <label style="display: flex; align-items: flex-start; gap: 8px; font-size: 0.85rem; color: var(--text-secondary); cursor: pointer; line-height: 1.4;">
-            <input id="reg-whatsapp-consent" type="checkbox" style="margin-top: 3px; width: auto;" required />
-            <span>
-              Aceito receber alertas no WhatsApp e e-mail sobre meu teste grátis e lembretes de renovação da assinatura, conforme a política de privacidade.
-            </span>
-          </label>
-        </div>
-        <button type="submit" class="btn-primary" style="width: 100%; margin-bottom: 10px;">Cadastrar</button>
-        <button type="button" id="show-login-btn" class="btn-secondary" style="width: 100%;">Já tenho conta</button>
-      </form>
-    </div>
-  </div>
-
-  <!-- Tela Principal do Aplicativo -->
   <div id="app-screen" class="app-container">
     <aside class="sidebar no-print">
       <div>
         <div class="sidebar-header">
           <h2 class="brand-wordmark">MEU FINANCEIRO</h2>
-          <span class="plan-badge">PRO</span>
+          <span id="sidebar-plan-badge" class="plan-badge">TRIAL</span>
         </div>
 
-        <nav class="sidebar-nav">
+        <nav class="sidebar-nav" aria-label="Navegação principal">
           <button type="button" class="nav-item active" data-section="dashboard-section">Dashboard</button>
           <button type="button" class="nav-item" data-section="transactions-section">Lançamentos</button>
           <button type="button" class="nav-item" data-section="installments-section">Parcelados</button>
@@ -217,38 +192,35 @@
             style="display: flex; align-items: center; justify-content: space-between; gap: 8px;"
           >
             <span>Planos</span>
-            <span style="background: linear-gradient(135deg, #f59e0b, #ea580c); color: #111827; font-size: 0.72rem; font-weight: 800; padding: 3px 8px; border-radius: 999px; letter-spacing: 0.04em; box-shadow: 0 2px 10px rgba(245, 158, 11, 0.35);">
+            <span style="background: linear-gradient(135deg, #f59e0b, #ea580c); color: #111827; font-size: 0.72rem; font-weight: 800; padding: 3px 8px; border-radius: 999px; letter-spacing: 0.04em;">
               Upgrade
             </span>
           </button>
-          <button type="button" id="nav-admin-btn" class="nav-item" data-section="admin-section">Admin</button>
+          <button type="button" id="nav-admin-btn" class="nav-item" data-section="admin-section" data-admin-unlocked="false">Admin</button>
         </nav>
       </div>
 
-      <div class="sidebar-footer">
-        <button type="button" id="logout-btn" class="btn-secondary" style="width: 100%;">Sair</button>
+      <div id="sidebar-footer" class="sidebar-footer">
+        <button type="button" id="logout-btn" class="btn-secondary" style="width: 100%;">Limpar sessão</button>
       </div>
     </aside>
 
     <main class="main-content">
       <header class="topbar">
         <h1 class="brand-wordmark">Meu Financeiro</h1>
+        <span id="topbar-summary-chip" style="font-size: 0.8rem; color: var(--text-secondary); font-weight: 600;">ERP Pessoal &amp; Assinaturas</span>
       </header>
 
-      <!-- Seção Dashboard -->
+      <!-- Dashboard -->
       <section id="dashboard-section" class="app-section" style="display: flex;">
         <div id="home-subscription-banner" class="card no-print" style="margin-bottom: 14px; padding: 12px 16px; border: 1px solid rgba(56, 189, 248, 0.35); background: rgba(14, 165, 233, 0.10);">
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
             <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
               <span id="home-sub-badge" style="padding: 3px 9px; border-radius: 999px; font-size: 0.74rem; font-weight: 800; background: #38bdf8; color: #0f172a;">Status</span>
-              <span id="home-sub-text" style="font-size: 0.88rem; color: var(--text-primary); font-weight: 600;">
-                Verificando status da assinatura e avisos...
-              </span>
+              <span id="home-sub-text" style="font-size: 0.88rem; color: var(--text-primary); font-weight: 600;">Verificando status da assinatura...</span>
               <span id="home-trial-countdown" style="display: none; padding: 2px 9px; border-radius: 999px; font-size: 0.76rem; font-weight: 800; background: rgba(16, 185, 129, 0.2); border: 1px solid rgba(52, 211, 153, 0.55); color: #6ee7b7;"></span>
             </div>
-            <button type="button" id="home-sub-action-btn" class="btn-secondary" style="padding: 6px 12px; font-size: 0.8rem;">
-              Gerenciar plano
-            </button>
+            <button type="button" id="home-sub-action-btn" class="btn-secondary" style="padding: 6px 12px; font-size: 0.8rem;">Gerenciar plano</button>
           </div>
           <div id="home-sub-dispatch-info" style="margin-top: 6px; font-size: 0.78rem; color: var(--text-secondary);"></div>
         </div>
@@ -262,14 +234,11 @@
                 <line x1="12" y1="19" x2="12" y2="22"></line>
               </svg>
             </button>
-
             <div id="voice-wave" class="voice-waves" aria-hidden="true">
               <span></span><span></span><span></span><span></span><span></span>
             </div>
-
             <span id="voice-status" class="voice-status-inline">Microfone pronto.</span>
           </div>
-
           <div id="voice-result" class="voice-result-box" style="display: none;">
             <span id="voice-transcript"></span>
           </div>
@@ -279,28 +248,13 @@
           <div class="summary-card balance">
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
               <span>SALDO ATUAL</span>
-              <button type="button" id="toggle-balance-btn" class="btn-secondary" style="padding: 4px 8px; font-size: 0.78rem;" title="Mostrar ou ocultar saldo">
-                👁️
-              </button>
+              <button type="button" id="toggle-balance-btn" class="btn-secondary" style="padding: 4px 8px; font-size: 0.78rem;" title="Mostrar ou ocultar saldo">👁️</button>
             </div>
             <strong id="balance-value">R$ 0,00</strong>
           </div>
-
-          <div class="summary-card income">
-            <span>ENTRADAS</span>
-            <strong id="income-value">R$ 0,00</strong>
-          </div>
-
-          <div class="summary-card expense">
-            <span>SAÍDAS</span>
-            <strong id="expense-value">R$ 0,00</strong>
-          </div>
-
-          <div class="summary-card investment">
-            <span>INVESTIMENTOS</span>
-            <strong id="investment-value">R$ 0,00</strong>
-          </div>
-
+          <div class="summary-card income"><span>ENTRADAS</span><strong id="income-value">R$ 0,00</strong></div>
+          <div class="summary-card expense"><span>SAÍDAS</span><strong id="expense-value">R$ 0,00</strong></div>
+          <div class="summary-card investment"><span>INVESTIMENTOS</span><strong id="investment-value">R$ 0,00</strong></div>
           <div class="summary-card revenue-accumulated">
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
               <span>RECEITA ACUMULADA</span>
@@ -321,12 +275,10 @@
             <h2>Controle de Consumo Mensal</h2>
             <span id="monthly-consumption-label" style="color: var(--text-secondary); font-size: 0.9rem;">0% do limite</span>
           </div>
-          <div id="monthly-consumption-bar-wrap" style="width: 100%; height: 12px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); overflow: hidden; margin-bottom: 12px;">
+          <div style="width: 100%; height: 12px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); overflow: hidden; margin-bottom: 12px;">
             <div id="monthly-consumption-bar" style="width: 0%; height: 100%; background: linear-gradient(90deg, #ef4444, #991b1b); transition: width 0.25s ease;"></div>
           </div>
-          <p id="monthly-alert-message" style="color: var(--text-secondary); font-size: 0.9rem;">
-            Acompanhe seus gastos mensais e categorias abaixo.
-          </p>
+          <p id="monthly-alert-message" style="color: var(--text-secondary); font-size: 0.9rem;">Acompanhe seus gastos mensais e categorias abaixo.</p>
         </div>
 
         <div class="card">
@@ -342,17 +294,14 @@
                 <label for="description">Descrição</label>
                 <input id="description" type="text" placeholder="Ex: Supermercado, Salário..." required />
               </div>
-
               <div class="form-group">
                 <label for="amount">Valor (R$)</label>
-                <input id="amount" type="number" step="0.01" min="0" placeholder="0,00" required />
+                <input id="amount" type="number" step="0.01" min="0.01" placeholder="0,00" required />
               </div>
-
               <div class="form-group">
                 <label for="date">Data</label>
                 <input id="date" type="date" required />
               </div>
-
               <div class="form-group">
                 <label for="type">Tipo</label>
                 <select id="type">
@@ -361,7 +310,6 @@
                   <option value="investment">Investimento</option>
                 </select>
               </div>
-
               <div class="form-group">
                 <label for="category">Categoria</label>
                 <select id="category">
@@ -374,13 +322,11 @@
                   <option value="Outros">Outros</option>
                 </select>
               </div>
-
               <div class="form-group">
                 <label for="installments">Parcelas (Opcional)</label>
                 <input id="installments" type="number" min="1" max="60" placeholder="1" />
               </div>
             </div>
-
             <button type="submit" class="btn-primary">Adicionar Lançamento</button>
           </form>
 
@@ -392,17 +338,31 @@
         </div>
       </section>
 
-      <!-- Seção Lançamentos -->
+      <!-- Lançamentos -->
       <section id="transactions-section" class="app-section" style="display: none;">
         <div class="card">
-          <div class="section-header-row">
-            <h2>Histórico de Lançamentos</h2>
+          <div class="section-header-row" style="margin-bottom: 10px;">
+            <div>
+              <h2>Histórico de Lançamentos</h2>
+              <small id="transactions-count-label" style="color: var(--text-secondary);">0 registro(s)</small>
+            </div>
             <div class="filter-controls no-print">
-              <input id="filter-start-date" type="date" aria-label="Data inicial" />
-              <input id="filter-end-date" type="date" aria-label="Data final" />
-              <button type="button" id="clear-filter-btn" class="btn-secondary">Limpar</button>
+              <button type="button" id="export-tx-csv-btn" class="btn-secondary">Exportar CSV</button>
               <button type="button" id="print-report-btn" class="btn-primary">Imprimir / PDF</button>
             </div>
+          </div>
+
+          <div class="erp-toolbar no-print">
+            <input id="filter-search-text" class="erp-input" type="search" placeholder="Buscar descrição ou categoria..." aria-label="Buscar lançamento" />
+            <select id="filter-type-select" class="erp-select" aria-label="Filtrar por tipo">
+              <option value="">Todos os tipos</option>
+              <option value="income">Entradas</option>
+              <option value="expense">Saídas</option>
+              <option value="investment">Investimentos</option>
+            </select>
+            <input id="filter-start-date" class="erp-input" type="date" aria-label="Data inicial" />
+            <input id="filter-end-date" class="erp-input" type="date" aria-label="Data final" />
+            <button type="button" id="clear-filter-btn" class="btn-secondary">Limpar</button>
           </div>
 
           <div class="table-responsive">
@@ -423,7 +383,7 @@
         </div>
       </section>
 
-      <!-- Seção Parcelados -->
+      <!-- Parcelados -->
       <section id="installments-section" class="app-section" style="display: none;">
         <div class="card">
           <div class="section-header-row">
@@ -436,7 +396,7 @@
         </div>
       </section>
 
-      <!-- Seção Metas -->
+      <!-- Metas -->
       <section id="goals-section" class="app-section" style="display: none;">
         <div class="card">
           <h2>Metas Financeiras &amp; Limite Mensal</h2>
@@ -455,7 +415,7 @@
         </div>
       </section>
 
-      <!-- Seção Planos -->
+      <!-- Planos -->
       <section id="plans-section" class="app-section" style="display: none;">
         <div class="card">
           <h2>Planos e Assinatura</h2>
@@ -469,60 +429,21 @@
           </div>
 
           <div class="plan-options" style="margin-bottom: 18px;">
-            <label class="plan-card">
-              <input type="radio" name="plan" value="trial_7_days" checked />
-              <span>Avaliação Gratuita</span>
-            </label>
-            <label class="plan-card">
-              <input type="radio" name="plan" value="mensal" />
-              <span>Plano Mensal — R$ 19,90/mês</span>
-            </label>
-            <label class="plan-card">
-              <input type="radio" name="plan" value="anual" />
-              <span>Plano Anual — R$ 149,90/ano</span>
-            </label>
+            <label class="plan-card"><input type="radio" name="plan" value="trial_7_days" checked /><span>Avaliação Gratuita</span></label>
+            <label class="plan-card"><input type="radio" name="plan" value="mensal" /><span>Plano Mensal — R$ 19,90/mês</span></label>
+            <label class="plan-card"><input type="radio" name="plan" value="anual" /><span>Plano Anual — R$ 149,90/ano</span></label>
           </div>
 
           <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-            <button
-              type="button"
-              id="start-trial-7d-btn"
-              class="btn-primary"
-              style="padding: 11px 20px; border-radius: 8px; cursor: pointer;"
-            >
-              Ativar 7 Dias Grátis
-            </button>
-
-            <button
-              type="button"
-              id="open-checkout-btn"
-              onclick="const checkout = document.getElementById('checkout-panel'); checkout.style.display = 'block'; checkout.scrollIntoView({ behavior: 'smooth', block: 'nearest' });"
-              style="background: linear-gradient(135deg, #f59e0b, #ea580c); color: #111827; font-weight: 800; border: none; padding: 11px 20px; border-radius: 8px; cursor: pointer; box-shadow: 0 4px 14px rgba(245, 158, 11, 0.35);"
-            >
-              Fazer Upgrade
-            </button>
+            <button type="button" id="start-trial-7d-btn" class="btn-primary" style="padding: 11px 20px; border-radius: 8px; cursor: pointer;">Ativar 7 Dias Grátis</button>
+            <button type="button" id="open-checkout-btn" style="background: linear-gradient(135deg, #f59e0b, #ea580c); color: #111827; font-weight: 800; border: none; padding: 11px 20px; border-radius: 8px; cursor: pointer;">Fazer Upgrade</button>
           </div>
 
           <div id="checkout-panel" style="display: none; margin-top: 22px; padding-top: 20px; border-top: 1px solid rgba(255, 255, 255, 0.12);">
             <h3 style="margin-bottom: 12px; font-size: 1rem;">Escolha a forma de pagamento</h3>
-
             <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 16px;">
-              <button
-                type="button"
-                id="select-pix-btn"
-                class="btn-secondary"
-                onclick="document.getElementById('pix-payment-box').style.display = 'block'; document.getElementById('card-payment-box').style.display = 'none';"
-              >
-                Pagar via Pix
-              </button>
-              <button
-                type="button"
-                id="select-card-btn"
-                class="btn-secondary"
-                onclick="document.getElementById('card-payment-box').style.display = 'block'; document.getElementById('pix-payment-box').style.display = 'none';"
-              >
-                Pagar com Cartão de Crédito
-              </button>
+              <button type="button" id="select-pix-btn" class="btn-secondary">Pagar via Pix</button>
+              <button type="button" id="select-card-btn" class="btn-secondary">Pagar com Cartão de Crédito</button>
             </div>
 
             <div id="pix-payment-box" class="pix-box" style="display: none;">
@@ -536,17 +457,11 @@
             <div id="card-payment-box" style="display: none; max-width: 420px;">
               <div class="form-group" style="margin-bottom: 10px;">
                 <label for="card-number">Número do cartão</label>
-                <input id="card-number" type="text" placeholder="0000 0000 0000 0000" />
+                <input id="card-number" type="text" inputmode="numeric" placeholder="0000 0000 0000 0000" />
               </div>
               <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px;">
-                <div class="form-group">
-                  <label for="card-expiry">Validade</label>
-                  <input id="card-expiry" type="text" placeholder="MM/AA" />
-                </div>
-                <div class="form-group">
-                  <label for="card-cvv">CVV</label>
-                  <input id="card-cvv" type="text" placeholder="123" />
-                </div>
+                <div class="form-group"><label for="card-expiry">Validade</label><input id="card-expiry" type="text" inputmode="numeric" placeholder="MM/AA" /></div>
+                <div class="form-group"><label for="card-cvv">CVV</label><input id="card-cvv" type="text" inputmode="numeric" placeholder="123" /></div>
               </div>
               <button type="button" id="confirm-card-btn">Confirmar Pagamento no Cartão</button>
             </div>
@@ -554,31 +469,28 @@
         </div>
       </section>
 
-      <!-- Seção Admin (Gestor) -->
+      <!-- Admin -->
       <section id="admin-section" class="app-section" style="display: none;">
         <div class="card">
           <div class="section-header-row" style="margin-bottom: 14px;">
             <div>
               <h2>Painel do Gestor — Assinantes &amp; Receita</h2>
               <p style="color: var(--text-secondary); font-size: 0.86rem;">
-                Tabela base: Mensal R$ 19,90 • Anual R$ 149,90. Acesso autenticado por <code>ADMIN_API_KEY</code>.
+                Tabela base: Mensal R$ 19,90 • Anual R$ 149,90. Indicadores refletem assinaturas do servidor (separadas do saldo local do navegador).
               </p>
             </div>
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
               <button type="button" id="admin-refresh-btn" class="btn-primary" style="padding: 8px 14px; font-size: 0.84rem;">Atualizar</button>
+              <button type="button" id="admin-export-csv-btn" class="btn-secondary" style="padding: 8px 14px; font-size: 0.84rem;">Exportar CSV</button>
               <button type="button" id="admin-check-alerts-btn" class="btn-secondary" style="padding: 8px 14px; font-size: 0.84rem;">Checar alertas</button>
             </div>
           </div>
 
-          <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px;">
-            <input
-              id="admin-key-input"
-              type="password"
-              placeholder="Chave ADMIN_API_KEY (x-api-key)"
-              style="max-width: 320px; padding: 8px 12px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.35); background: rgba(2,6,23,0.6); color: #f8fafc;"
-            />
-            <button type="button" id="admin-save-key-btn" class="btn-secondary" style="padding: 8px 14px; font-size: 0.84rem;">Autenticar</button>
-            <button type="button" id="admin-clear-key-btn" class="btn-secondary" style="padding: 8px 14px; font-size: 0.84rem;">Sair do Admin</button>
+          <div class="erp-toolbar">
+            <input id="admin-key-input" class="erp-input" type="password" placeholder="Chave de acesso do gestor" style="min-width: 240px;" />
+            <button type="button" id="admin-save-key-btn" class="btn-secondary">Autenticar</button>
+            <button type="button" id="admin-clear-key-btn" class="btn-secondary">Sair do Admin</button>
+            <input id="admin-search-input" class="erp-input" type="search" placeholder="Filtrar assinante..." style="margin-left: auto; min-width: 200px;" />
           </div>
 
           <div id="admin-auth-status" style="margin-bottom: 14px; font-size: 0.84rem; color: var(--text-secondary);">
@@ -633,6 +545,45 @@
   <script>
     window.GEMINI_API_KEY = window.GEMINI_API_KEY || '';
 
+    (function initAdminGate() {
+      const navAdminBtn = document.getElementById('nav-admin-btn');
+      const footerEl = document.getElementById('sidebar-footer');
+      if (!navAdminBtn) return;
+
+      function unlockAdminNav(openSection) {
+        navAdminBtn.setAttribute('data-admin-unlocked', 'true');
+        if (openSection) navAdminBtn.click();
+      }
+
+      if (window.location.hash === '#admin' || sessionStorage.getItem('meu_financeiro_admin_key_v1')) {
+        unlockAdminNav(window.location.hash === '#admin');
+      }
+
+      window.addEventListener('hashchange', () => {
+        if (window.location.hash === '#admin') unlockAdminNav(true);
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && String(e.key).toLowerCase() === 'a') {
+          e.preventDefault();
+          unlockAdminNav(true);
+        }
+      });
+
+      let clicks = 0;
+      let timer = null;
+      footerEl?.addEventListener('click', (e) => {
+        if (e.target && e.target.closest('#logout-btn')) return;
+        clicks += 1;
+        clearTimeout(timer);
+        timer = setTimeout(() => { clicks = 0; }, 1400);
+        if (clicks >= 5) {
+          clicks = 0;
+          unlockAdminNav(true);
+        }
+      });
+    })();
+
     window.ensureTesseractLoaded = function ensureTesseractLoaded() {
       if (window.Tesseract) return Promise.resolve(window.Tesseract);
       if (window.__tesseractLoadingPromise) return window.__tesseractLoadingPromise;
@@ -644,29 +595,18 @@
           existing.addEventListener('error', () => resolve(null), { once: true });
           return;
         }
-
         const s = document.createElement('script');
         s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
         s.async = true;
         s.dataset.tesseractOcr = '1';
         s.onload = () => resolve(window.Tesseract || null);
-        s.onerror = () => {
-          console.warn('OCR local (Tesseract) indisponível no momento; seguindo sem travar o app.');
-          resolve(null);
-        };
+        s.onerror = () => resolve(null);
         document.body.appendChild(s);
       });
 
       return window.__tesseractLoadingPromise;
     };
-
-    window.addEventListener('load', () => {
-      const trigger = document.getElementById('scan-receipt-btn');
-      const fileInput = document.getElementById('receipt-file-input');
-      if (trigger) trigger.addEventListener('click', () => { window.ensureTesseractLoaded(); }, { once: true });
-      if (fileInput) fileInput.addEventListener('change', () => { window.ensureTesseractLoaded(); }, { once: true });
-    });
   </script>
-  <script src="script.js?v=1.0.8" defer></script>
+  <script src="script.js?v=1.1.0" defer></script>
 </body>
 </html>

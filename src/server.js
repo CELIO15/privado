@@ -7,9 +7,17 @@ const app = express();
 const PORT = process.env.PORT || 10000;
 
 const PROJECT_ROOT = process.cwd();
-const PUBLIC_DIR = fs.existsSync(path.join(PROJECT_ROOT, 'frontend'))
-  ? path.join(PROJECT_ROOT, 'frontend')
-  : path.join(PROJECT_ROOT, 'src', 'frontend');
+const CANDIDATE_PUBLIC_DIRS = [
+  path.join(PROJECT_ROOT, 'frontend'),
+  path.join(PROJECT_ROOT, 'src', 'frontend'),
+  path.join(__dirname, 'frontend'),
+  path.join(__dirname, '..', 'frontend')
+];
+const PUBLIC_DIR =
+  CANDIDATE_PUBLIC_DIRS.find((dir) => fs.existsSync(path.join(dir, 'index.html'))) ||
+  CANDIDATE_PUBLIC_DIRS.find((dir) => fs.existsSync(dir)) ||
+  CANDIDATE_PUBLIC_DIRS[0];
+
 const DATA_DIR = path.join(PROJECT_ROOT, 'data');
 const SUBSCRIPTIONS_FILE = path.join(DATA_DIR, 'subscriptions.json');
 const AUDIT_LOG_FILE = path.join(DATA_DIR, 'subscriptions_audit.json');

@@ -59,6 +59,34 @@
       border-color: #38bdf8;
       color: #e0f2fe;
     }
+
+    .admin-kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .admin-kpi {
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: rgba(15, 23, 42, 0.55);
+      border-radius: 10px;
+      padding: 12px;
+    }
+
+    .admin-kpi span {
+      display: block;
+      font-size: 0.74rem;
+      color: var(--text-secondary);
+      font-weight: 700;
+    }
+
+    .admin-kpi strong {
+      display: block;
+      margin-top: 4px;
+      font-size: 1.15rem;
+      color: var(--text-primary);
+    }
   </style>
 </head>
 <body>
@@ -138,6 +166,7 @@
               Upgrade
             </span>
           </button>
+          <button type="button" id="nav-admin-btn" class="nav-item" data-section="admin-section">Admin</button>
         </nav>
       </div>
 
@@ -391,11 +420,11 @@
             </label>
             <label class="plan-card">
               <input type="radio" name="plan" value="mensal" />
-              <span>Plano Mensal</span>
+              <span>Plano Mensal — R$ 19,90/mês</span>
             </label>
             <label class="plan-card">
               <input type="radio" name="plan" value="anual" />
-              <span>Plano Anual</span>
+              <span>Plano Anual — R$ 149,90/ano</span>
             </label>
           </div>
 
@@ -469,6 +498,80 @@
           </div>
         </div>
       </section>
+
+      <!-- Seção Admin (Gestor) -->
+      <section id="admin-section" class="app-section" style="display: none;">
+        <div class="card">
+          <div class="section-header-row" style="margin-bottom: 14px;">
+            <div>
+              <h2>Painel do Gestor — Assinantes &amp; Receita</h2>
+              <p style="color: var(--text-secondary); font-size: 0.86rem;">
+                Tabela base: Mensal R$ 19,90 • Anual R$ 149,90. Acesso autenticado por <code>ADMIN_API_KEY</code>.
+              </p>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button type="button" id="admin-refresh-btn" class="btn-primary" style="padding: 8px 14px; font-size: 0.84rem;">Atualizar</button>
+              <button type="button" id="admin-check-alerts-btn" class="btn-secondary" style="padding: 8px 14px; font-size: 0.84rem;">Checar alertas</button>
+            </div>
+          </div>
+
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px;">
+            <input
+              id="admin-key-input"
+              type="password"
+              placeholder="Chave ADMIN_API_KEY (x-api-key)"
+              style="max-width: 320px; padding: 8px 12px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.35); background: rgba(2,6,23,0.6); color: #f8fafc;"
+            />
+            <button type="button" id="admin-save-key-btn" class="btn-secondary" style="padding: 8px 14px; font-size: 0.84rem;">Autenticar</button>
+            <button type="button" id="admin-clear-key-btn" class="btn-secondary" style="padding: 8px 14px; font-size: 0.84rem;">Sair do Admin</button>
+          </div>
+
+          <div id="admin-auth-status" style="margin-bottom: 14px; font-size: 0.84rem; color: var(--text-secondary);">
+            Informe a chave de gestor para carregar os dados do servidor.
+          </div>
+
+          <div class="admin-kpis">
+            <div class="admin-kpi"><span>MRR ESTIMADO</span><strong id="admin-mrr">R$ 0,00</strong></div>
+            <div class="admin-kpi"><span>ARR ESTIMADO</span><strong id="admin-arr">R$ 0,00</strong></div>
+            <div class="admin-kpi"><span>ATIVOS (PAGOS)</span><strong id="admin-active">0</strong></div>
+            <div class="admin-kpi"><span>MENSAIS / ANUAIS</span><strong id="admin-mix">0 / 0</strong></div>
+            <div class="admin-kpi"><span>TESTE GRÁTIS</span><strong id="admin-trials">0</strong></div>
+            <div class="admin-kpi"><span>ENTRADAS / SAÍDAS</span><strong id="admin-flow">0 / 0</strong></div>
+          </div>
+
+          <h3 style="font-size: 0.98rem; margin-bottom: 8px;">Assinantes</h3>
+          <div class="table-responsive" style="margin-bottom: 18px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>CLIENTE</th>
+                  <th>PLANO</th>
+                  <th>STATUS</th>
+                  <th>VENCIMENTO</th>
+                  <th>AÇÕES</th>
+                </tr>
+              </thead>
+              <tbody id="admin-subscriptions-tbody"></tbody>
+            </table>
+          </div>
+
+          <h3 style="font-size: 0.98rem; margin-bottom: 8px;">Movimentação (Entradas e Saídas)</h3>
+          <div class="table-responsive">
+            <table>
+              <thead>
+                <tr>
+                  <th>DATA/HORA</th>
+                  <th>EVENTO</th>
+                  <th>CONTATO</th>
+                  <th>PLANO</th>
+                  <th>NOTA</th>
+                </tr>
+              </thead>
+              <tbody id="admin-audit-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -509,6 +612,6 @@
       if (fileInput) fileInput.addEventListener('change', () => { window.ensureTesseractLoaded(); }, { once: true });
     });
   </script>
-  <script src="script.js?v=1.0.7" defer></script>
+  <script src="script.js?v=1.0.8" defer></script>
 </body>
 </html>

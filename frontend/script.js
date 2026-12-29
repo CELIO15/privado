@@ -3,6 +3,7 @@
 
   const STORAGE_KEY = 'meu_financeiro_state_v1';
   const SESSION_KEY = 'meu_financeiro_session_v1';
+  const ADMIN_KEY_STORAGE = 'meu_financeiro_admin_key_v1';
   const SUBSCRIPTION_ENDPOINT = '/api/subscriptions/checkout';
   const LGPD_POLICY_VERSION = '1.0';
 
@@ -27,6 +28,7 @@
     trial_7d: {
       id: 'trial_7d',
       label: 'Teste Grátis (7 Dias)',
+      priceBRL: 0,
       durationDays: 7,
       alertOnDay: 6,
       summary: '7 dias grátis com aviso no 6º dia.'
@@ -34,16 +36,18 @@
     monthly: {
       id: 'monthly',
       label: 'Plano Mensal',
+      priceBRL: 19.9,
       durationDays: 30,
       alertOnDay: 27,
-      summary: 'Cobrança mensal com aviso prévio.'
+      summary: 'R$ 19,90/mês com aviso prévio.'
     },
     annual: {
       id: 'annual',
       label: 'Plano Anual',
+      priceBRL: 149.9,
       durationDays: 365,
       alertOnDay: 358,
-      summary: 'Cobrança anual com aviso prévio.'
+      summary: 'R$ 149,90/ano com aviso prévio.'
     }
   };
 
@@ -109,6 +113,12 @@
     if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return s || '-';
     const [y, m, d] = s.split('-');
     return `${d}/${m}/${y}`;
+  }
+
+  function formatDateTimeBR(isoDate) {
+    const d = new Date(isoDate);
+    if (!Number.isFinite(d.getTime())) return '-';
+    return d.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
   }
 
   function escapeHtml(str) {
@@ -189,6 +199,21 @@
   function setSessionUser(user) {
     if (!user) localStorage.removeItem(SESSION_KEY);
     else localStorage.setItem(SESSION_KEY, JSON.stringify(user));
+  }
+
+  function getAdminApiKey() {
+    try {
+      return sessionStorage.getItem(ADMIN_KEY_STORAGE) || '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function setAdminApiKey(key) {
+    try {
+      if (!key) sessionStorage.removeItem(ADMIN_KEY_STORAGE);
+      else sessionStorage.setItem(ADMIN_KEY_STORAGE, String(key).trim());
+    } catch (_) {}
   }
 
   function getUserStorageKey() {
@@ -941,6 +966,559 @@
         notifyUser('Meta removida.', 2500);
       });
     });
+  }
+
+  function resolvePlanKey(rawKey) {
+    const k = String(rawKey ?? '').trim().toLowerCase();
+    if (!k) return 'monthly';
+    if (PLAN_RULES[k]) return k;
+    if (k.includes('trial') || k.includes('teste') || k.includes('7')) return 'trial_7d';
+    if (k.includes('month') || k.includes('mensal')) return 'monthly';
+    if (k.includes('year') || k.includes('annual') || k.includes('anual')) return 'annual';
+    return 'monthly';
+  }
+
+  function getSelectedHtmlPlanKey() {
+    const checked = document.querySelector('input[name="plan"]:checked');
+    return resolvePlanKey(checked ? checked.value : pendingCheckoutPlanKey || 'trial_7d');
+  }
+
+  function setCheckoutFeedback(type, text) {
+    const feedback = document.getElementById('checkout-contact-feedback');
+    const emailInput = document.getElementById('checkout-email');
+    const phoneInput = document.getElementById('checkout-whatsapp');
+
+    const borderColor =
+      type === 'ok' ? 'rgba(52,211,153,0.65)' : type === 'error' ? 'rgba(248,113,113,0.85)' : 'rgba(148,163,184,0.35)';
+
+    if (emailInput) emailInput.style.borderColor = type === 'ok' ? '#34d399' : type === 'error' ? '#f87171' : '';
+    if (phoneInput) phoneInput.style.borderColor = type === 'ok' ? '#34d399' : type === 'error' ? '#f87171' : '';
+
+    if (feedback) {
+      feedback.style.display = 'block';
+      feedback.style.borderColor = borderColor;
+      feedback.style.color = type === 'ok' ? '#6ee7b7' : type === 'error' ? '#fca5a5' : '#cbd5e1';
+      feedback.style.background =
+        type === 'ok' ? 'rgba(16,185,129,0.12)' : type === 'error' ? 'rgba(239,68,68,0.14)' : 'rgba(15,23,42,0.5)';
+      feedback.textContent = String(text ?? '');
+    }
+  }
+
+  function isExampleLikeValue(val, kind) {
+    const s = String(val ?? '').trim().toLowerCase();
+    if (!s) return false;
+    if (EXAMPLE_EMAILS.has(s)) return true;
+    if (s.startsWith('ex.:') || s.startsWith('exemplo') || s.includes('seu@') || s.includes('voce@dominio') || s.includes('@exemplo')) {
+      return true;
+    }
+    if (kind === 'phone') {
+      const digits = s.replace(/\D/g, '');
+      return /^9{6,}$/.test(digits) || digits === '123456789' || digits === '11999999999';
+    }
+    return false;
+  }
+
+  function resolveCheckoutContact({ markValidated = false } = {}) {
+    const session = getSessionUser() || {};
+    const emailInput = document.getElementById('checkout-email') || document.getElementById('reg-email');
+    const phoneInput = document.getElementById('checkout-whatsapp') || document.getElementById('reg-phone');
+
+    const rawEmail = emailInput ? emailInput.value : session.email ?? state.subscription?.contact?.email ?? '';
+    const rawPhone = phoneInput ? phoneInput.value : session.phone ?? state.subscription?.contact?.whatsapp ?? '';
+
+    const cleanEmail = isExampleLikeValue(rawEmail, 'email') ? '' : String(rawEmail ?? '').trim().toLowerCase();
+    const cleanPhone = isExampleLikeValue(rawPhone, 'phone') ? '' : normalizePhoneBR(rawPhone);
+
+    const emailOk = isValidEmail(cleanEmail);
+    const phoneOk = isValidPhoneBR(cleanPhone);
+
+    if (!emailOk && !phoneOk) {
+      checkoutContactValidated = false;
+      const msg = 'E-mail inválido e WhatsApp inválido. Digite um e-mail válido e DDD + número (10 ou 11 dígitos).';
+      setCheckoutFeedback('error', msg);
+      return { ok: false, error: msg };
+    }
+    if (!emailOk) {
+      checkoutContactValidated = false;
+      const msg = 'E-mail inválido. Verifique o formato (ex.: voce@dominio.com).';
+      setCheckoutFeedback('error', msg);
+      emailInput?.focus();
+      return { ok: false, error: msg };
+    }
+    if (!phoneOk) {
+      checkoutContactValidated = false;
+      const msg = 'WhatsApp inválido. Informe DDD + número com 10 ou 11 dígitos (ex.: (11) 91234-5678).';
+      setCheckoutFeedback('error', msg);
+      phoneInput?.focus();
+      return { ok: false, error: msg };
+    }
+
+    if (markValidated) checkoutContactValidated = true;
+    setCheckoutFeedback('ok', `Contato validado: ${maskEmailForUI(cleanEmail)} • ${maskPhoneForUI(cleanPhone)}. Pronto para ativar no checkout.`);
+    return { ok: true, email: cleanEmail, phone: cleanPhone };
+  }
+
+  function attachGhostPlaceholder(input, ghostText, kind = 'text') {
+    if (!input || !input.parentElement || input.dataset.ghostBound === '1') return;
+    input.dataset.ghostBound = '1';
+
+    const parent = input.parentElement;
+    parent.style.position = 'relative';
+
+    const ghost = document.createElement('span');
+    ghost.className = 'mf-ghost-example';
+    ghost.setAttribute('data-ghost-for', input.id || kind);
+    ghost.textContent = String(ghostText ?? '');
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.style.cssText = [
+      'position:absolute',
+      'left:12px',
+      'top:50%',
+      'transform:translateY(-50%)',
+      'color:rgba(148,163,184,0.48)',
+      'font-size:0.88rem',
+      'pointer-events:none',
+      'user-select:none',
+      'white-space:nowrap',
+      'transition:opacity 0.05s ease',
+      'z-index:2'
+    ].join(';');
+    parent.appendChild(ghost);
+
+    if (isExampleLikeValue(input.value, kind)) {
+      input.value = '';
+      input.defaultValue = '';
+    }
+    input.removeAttribute('placeholder');
+
+    const hideGhost = () => {
+      ghost.style.opacity = '0';
+      ghost.style.display = 'none';
+    };
+
+    const syncGhost = () => {
+      const val = String(input.value ?? '');
+      if (isExampleLikeValue(val, kind) && !input.dataset.userTyped) {
+        input.value = '';
+        input.defaultValue = '';
+      }
+      const hasVal = String(input.value ?? '').trim().length > 0;
+      ghost.style.display = hasVal ? 'none' : 'inline';
+      ghost.style.opacity = hasVal ? '0' : '1';
+    };
+
+    syncGhost();
+
+    const clearExampleOnEntry = () => {
+      if (isExampleLikeValue(input.value, kind) && !input.dataset.userTyped) {
+        input.value = '';
+        input.defaultValue = '';
+      }
+      hideGhost();
+    };
+
+    input.addEventListener('pointerdown', clearExampleOnEntry);
+    input.addEventListener('focus', clearExampleOnEntry);
+    input.addEventListener('beforeinput', () => {
+      input.dataset.userTyped = '1';
+      clearExampleOnEntry();
+    });
+    input.addEventListener('keydown', (e) => {
+      const key = String(e.key ?? '');
+      if (key.length === 1 || key === 'Backspace' || key === 'Delete') {
+        input.dataset.userTyped = '1';
+        clearExampleOnEntry();
+      }
+    });
+    input.addEventListener('input', () => {
+      input.dataset.userTyped = '1';
+      const val = String(input.value ?? '');
+      if (val.length > 0) {
+        hideGhost();
+      } else {
+        delete input.dataset.userTyped;
+        syncGhost();
+      }
+    });
+    input.addEventListener('change', () => {
+      if (String(input.value ?? '').trim().length > 0) {
+        input.dataset.userTyped = '1';
+        hideGhost();
+      }
+    });
+    input.addEventListener('animationstart', (e) => {
+      if (e.animationName && String(e.animationName).includes('autofill')) {
+        input.dataset.userTyped = '1';
+        hideGhost();
+      }
+    });
+    input.addEventListener('blur', syncGhost);
+
+    if (kind === 'email') {
+      let checks = 0;
+      const autofillGuard = setInterval(() => {
+        checks += 1;
+        if (isExampleLikeValue(input.value, kind) && !input.dataset.userTyped) {
+          input.value = '';
+          input.defaultValue = '';
+        }
+        if (document.activeElement === input || input.dataset.userTyped === '1') {
+          hideGhost();
+        } else {
+          syncGhost();
+        }
+        if (checks >= 12) clearInterval(autofillGuard);
+      }, 250);
+    }
+  }
+
+  function ensureCheckoutContactInputs() {
+    const plansSection = document.getElementById('plans-section');
+    if (!plansSection || document.getElementById('checkout-contact-box')) return;
+
+    const card = plansSection.querySelector('.card');
+    if (!card) return;
+
+    const session = getSessionUser() || {};
+    const rawInitialEmail = session.email ?? state.subscription?.contact?.email ?? '';
+    const rawInitialPhone = session.phone ?? state.subscription?.contact?.whatsapp ?? '';
+    const initialEmail = isExampleLikeValue(rawInitialEmail, 'email') ? '' : String(rawInitialEmail ?? '');
+    const initialPhoneFormatted = isExampleLikeValue(rawInitialPhone, 'phone') ? '' : formatPhoneBRInput(rawInitialPhone);
+
+    const box = document.createElement('div');
+    box.id = 'checkout-contact-box';
+    box.style.cssText =
+      'border:1px solid rgba(56,189,248,0.45);background:linear-gradient(135deg,rgba(14,165,233,0.12),rgba(15,23,42,0.75));border-radius:12px;padding:14px;margin:14px 0;box-shadow:0 0 0 1px rgba(56,189,248,0.12);';
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <div>
+          <strong style="font-size:0.95rem;color:#f8fafc;">Confirmação de Contato para Avisos e Assinatura</strong>
+          <div style="font-size:0.78rem;color:#cbd5e1;">Obrigatório para alertas de vencimento, recibo e LGPD.</div>
+        </div>
+        <span style="font-size:0.72rem;font-weight:700;padding:3px 9px;border-radius:999px;background:#38bdf8;color:#0f172a;">Etapa obrigatória</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;">
+        <div class="form-group" style="margin:0;">
+          <label for="checkout-email" style="font-weight:700;color:#e2e8f0;">E-mail para avisos *</label>
+          <div style="position:relative;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(2,6,23,0.55);overflow:hidden;">
+            <input id="checkout-email" name="mf_contact_email" type="email" autocomplete="off" data-lpignore="true" data-form-type="other" value="${escapeHtml(initialEmail)}" style="position:relative;z-index:1;width:100%;border:none;background:transparent;padding:9px 12px;color:#f8fafc;outline:none;" />
+          </div>
+        </div>
+        <div class="form-group" style="margin:0;">
+          <label for="checkout-whatsapp" style="font-weight:700;color:#e2e8f0;">WhatsApp (DDD + número) *</label>
+          <div style="display:flex;align-items:center;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(2,6,23,0.55);overflow:hidden;">
+            <span style="padding:9px 10px;font-size:0.84rem;font-weight:700;color:#93c5fd;background:rgba(56,189,248,0.12);border-right:1px solid rgba(148,163,184,0.25);user-select:none;">(DDD)</span>
+            <div style="position:relative;flex:1;display:flex;align-items:center;">
+              <input id="checkout-whatsapp" name="mf_contact_phone" type="tel" inputmode="numeric" autocomplete="off" data-lpignore="true" data-form-type="other" value="${escapeHtml(initialPhoneFormatted)}" style="position:relative;z-index:1;width:100%;border:none;background:transparent;padding:9px 12px;color:#f8fafc;outline:none;" />
+            </div>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;">
+        <div id="checkout-contact-feedback" style="display:none;flex:1;min-width:220px;border:1px solid rgba(148,163,184,0.35);border-radius:8px;padding:8px 10px;font-size:0.8rem;font-weight:600;"></div>
+        <button type="button" id="validate-checkout-contact-btn" class="btn-primary" style="padding:8px 14px;font-size:0.82rem;white-space:nowrap;">Validar contato</button>
+      </div>
+    `;
+
+    const statusCard = document.getElementById('subscription-status-card');
+    if (statusCard) card.insertBefore(box, statusCard);
+    else card.appendChild(box);
+
+    const emailInput = document.getElementById('checkout-email');
+    const phoneInput = document.getElementById('checkout-whatsapp');
+
+    attachGhostPlaceholder(emailInput, 'ex.: voce@dominio.com', 'email');
+    attachGhostPlaceholder(phoneInput, 'ex.: 12345-6789', 'phone');
+
+    attachGhostPlaceholder(document.getElementById('reg-email'), 'ex.: voce@dominio.com', 'email');
+    attachGhostPlaceholder(document.getElementById('reg-phone'), 'ex.: (DDD) 12345-6789', 'phone');
+
+    emailInput?.addEventListener('input', () => {
+      checkoutContactValidated = false;
+      resolveCheckoutContact({ markValidated: false });
+    });
+
+    phoneInput?.addEventListener('input', (e) => {
+      const target = e.target;
+      if (!target) return;
+      const formatted = formatPhoneBRInput(target.value);
+      if (target.value !== formatted) target.value = formatted;
+      checkoutContactValidated = false;
+      resolveCheckoutContact({ markValidated: false });
+    });
+
+    document.getElementById('validate-checkout-contact-btn')?.addEventListener('click', () => {
+      const res = resolveCheckoutContact({ markValidated: true });
+      if (!res.ok) {
+        notifyUser(res.error, 3500);
+        return;
+      }
+      const curSession = getSessionUser() || {};
+      setSessionUser({ ...curSession, email: res.email, phone: res.phone });
+      notifyUser('Contato validado! Agora clique em Ativar 7 Dias Grátis ou confirme o pagamento.', 3500);
+    });
+  }
+
+  function recordLgpdConsent({ action, channel, email, phone, planId, notes }) {
+    if (!Array.isArray(state.lgpdConsentLog)) state.lgpdConsentLog = [];
+    state.lgpdConsentLog.unshift({
+      id: `lgpd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      action: action || 'consent_granted',
+      policyVersion: LGPD_POLICY_VERSION,
+      planId: planId || null,
+      channel: channel || 'whatsapp_email',
+      maskedEmail: email ? maskEmailForUI(email) : null,
+      maskedPhone: phone ? maskPhoneForUI(phone) : null,
+      notes: notes || '',
+      timestamp: new Date().toISOString()
+    });
+    state.lgpdConsentLog = state.lgpdConsentLog.slice(0, 50);
+  }
+
+  function buildSubscriptionRecord({ planKey, email, phone, paymentMethod, consentAccepted, status }) {
+    const rule = PLAN_RULES[planKey] || PLAN_RULES.monthly;
+    const startDate = todayISO();
+    const expirationDate = addDaysISO(startDate, rule.durationDays);
+    const alertDate = addDaysISO(startDate, rule.alertOnDay);
+    const cleanEmail = String(email ?? '').trim().toLowerCase();
+    const cleanPhone = normalizePhoneBR(phone);
+    const method = paymentMethod === 'pix' ? 'pix' : paymentMethod === 'trial' ? 'trial' : 'card';
+
+    return {
+      subscriptionId: `sub_${Date.now()}`,
+      planId: rule.id,
+      planLabel: rule.label,
+      priceBRL: rule.priceBRL,
+      paymentMethod: method,
+      status: status || 'active_pending_backend_sync',
+      startDate,
+      alertDate,
+      expirationDate,
+      alertRuleSummary: rule.summary,
+      contact: { email: cleanEmail, whatsapp: cleanPhone },
+      notifications: {
+        whatsappEnabled: Boolean(consentAccepted && cleanPhone),
+        emailEnabled: Boolean(consentAccepted && cleanEmail),
+        optedOut: false
+      },
+      lgpd: {
+        consentGiven: Boolean(consentAccepted),
+        consentTimestamp: new Date().toISOString(),
+        policyVersion: LGPD_POLICY_VERSION
+      }
+    };
+  }
+
+  async function syncSubscriptionWithBackend(record) {
+    const isTrial = record.planId === 'trial_7d';
+    const session = getSessionUser() || {};
+    const expiresIso = new Date(`${record.expirationDate}T23:59:59.000Z`).toISOString();
+
+    try {
+      const res = await fetch(SUBSCRIPTION_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: session.name || record.contact.email.split('@')[0],
+          subscriptionId: record.subscriptionId,
+          planId: record.planId,
+          planName: record.planLabel,
+          priceBRL: record.priceBRL,
+          mode: isTrial ? 'trial' : 'upgrade',
+          isTrial,
+          paymentMethod: record.paymentMethod,
+          status: record.status,
+          startDate: record.startDate,
+          alertDate: record.alertDate,
+          expirationDate: record.expirationDate,
+          expiresAt: expiresIso,
+          email: record.contact.email,
+          phone: record.contact.whatsapp,
+          whatsapp: record.contact.whatsapp,
+          whatsappConsent: Boolean(record.lgpd && record.lgpd.consentGiven),
+          lgpd: record.lgpd
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.dispatch) {
+        state.lastNotificationDispatch = data.dispatch;
+        saveState();
+      }
+      return { synced: res.ok, status: res.status, dispatch: data?.dispatch || null, error: data?.error || null };
+    } catch (err) {
+      return { synced: false, status: 0, dispatch: null, error: err?.message || 'Falha de rede' };
+    }
+  }
+
+  function getSubscriptionAlertMeta(sub) {
+    if (!sub) {
+      return {
+        tone: 'info',
+        badge: 'Disponível',
+        message: 'Período gratuito de 7 dias disponível para ativação.'
+      };
+    }
+
+    if (sub.status === 'pending_pix_confirmation') {
+      return {
+        tone: 'warn',
+        badge: 'PIX pendente',
+        message: `Chave PIX copiada para ${sub.planLabel}. Aguardando confirmação do pagamento para ativar.`
+      };
+    }
+
+    const optedOut = Boolean(sub.notifications && sub.notifications.optedOut);
+    const today = todayISO();
+    const daysToExp = diffDaysISO(today, sub.expirationDate);
+    const daysToAlert = diffDaysISO(today, sub.alertDate);
+
+    if (daysToExp < 0) {
+      return {
+        tone: 'danger',
+        badge: 'Vencido',
+        message: `${sub.planLabel} venceu em ${formatDateBR(sub.expirationDate)}. Renove ou faça upgrade para continuar.`
+      };
+    }
+
+    if (optedOut) {
+      return {
+        tone: 'muted',
+        badge: 'Avisos pausados',
+        message: `${sub.planLabel} • Vence em ${formatDateBR(sub.expirationDate)} (${Math.max(0, daysToExp)}d) • Avisos LGPD revogados.`
+      };
+    }
+
+    if (daysToAlert <= 0) {
+      return {
+        tone: 'warn',
+        badge: 'Alerta de vencimento',
+        message: `Atenção: seu ${sub.planLabel} vence em ${daysToExp} dia(s) (${formatDateBR(sub.expirationDate)}).`
+      };
+    }
+
+    return {
+      tone: 'ok',
+      badge: 'Ativo',
+      message: `${sub.planLabel} ativo • Vencimento em ${formatDateBR(sub.expirationDate)} • Alerta em ${formatDateBR(sub.alertDate)}.`
+    };
+  }
+
+  function renderSubscriptionsSection() {
+    const banner = document.getElementById('trial-status-text');
+    const countdownEl = document.getElementById('plans-trial-countdown');
+    const sub = state.subscription;
+    const alertMeta = getSubscriptionAlertMeta(sub);
+
+    if (banner) {
+      banner.textContent = alertMeta.message;
+    }
+
+    if (countdownEl) {
+      const countdown = getTrialCountdownInfo(sub);
+      countdownEl.textContent = countdown ? `${countdown.badgeText} • ${countdown.detailText}` : '';
+    }
+
+    const plansSection = document.getElementById('plans-section');
+    if (!plansSection) return;
+
+    const toneColors = {
+      info: { border: 'rgba(56,189,248,0.35)', bg: 'rgba(14,165,233,0.10)', badge: '#38bdf8' },
+      ok: { border: 'rgba(52,211,153,0.35)', bg: 'rgba(16,185,129,0.10)', badge: '#34d399' },
+      warn: { border: 'rgba(251,191,36,0.45)', bg: 'rgba(245,158,11,0.14)', badge: '#fbbf24' },
+      danger: { border: 'rgba(248,113,113,0.45)', bg: 'rgba(239,68,68,0.14)', badge: '#f87171' },
+      muted: { border: 'rgba(148,163,184,0.3)', bg: 'rgba(148,163,184,0.10)', badge: '#94a3b8' }
+    };
+    const palette = toneColors[alertMeta.tone] || toneColors.info;
+
+    let alertBox = document.getElementById('subscription-alert-banner');
+    if (!alertBox) {
+      alertBox = document.createElement('div');
+      alertBox.id = 'subscription-alert-banner';
+      alertBox.style.marginBottom = '12px';
+      const card = plansSection.querySelector('.card');
+      if (card) card.prepend(alertBox);
+    }
+
+    alertBox.innerHTML = `
+      <div style="border:1px solid ${palette.border};background:${palette.bg};border-radius:10px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:0.84rem;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span style="padding:2px 8px;border-radius:999px;font-size:0.74rem;font-weight:700;color:#0f172a;background:${palette.badge};">${escapeHtml(alertMeta.badge)}</span>
+          <span>${escapeHtml(alertMeta.message)}</span>
+        </div>
+      </div>
+    `;
+
+    let statusCard = document.getElementById('subscription-status-card');
+    if (!statusCard) {
+      statusCard = document.createElement('div');
+      statusCard.id = 'subscription-status-card';
+      statusCard.style.marginTop = '14px';
+      plansSection.querySelector('.card')?.appendChild(statusCard);
+    }
+
+    ensureCheckoutContactInputs();
+
+    if (!sub) {
+      statusCard.innerHTML = '<div style="font-size:0.78rem;color:var(--text-secondary);">LGPD: dados protegidos e usados apenas para avisos de vencimento.</div>';
+      return;
+    }
+
+    const optedOut = Boolean(sub.notifications && sub.notifications.optedOut);
+    const isPendingPix = sub.status === 'pending_pix_confirmation';
+    const dispatchText = state.lastNotificationDispatch?.channelsSummary ? ` • ${state.lastNotificationDispatch.channelsSummary}` : '';
+    const methodLabel = sub.paymentMethod === 'pix' ? 'Pix' : sub.paymentMethod === 'trial' ? 'Avaliação' : 'Cartão';
+
+    statusCard.innerHTML = `
+      <div style="border:1px solid rgba(148,163,184,0.2);border-radius:10px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:0.8rem;">
+        <span><strong>${escapeHtml(sub.planLabel)}</strong> (${methodLabel} • ${isPendingPix ? 'Aguardando confirmação' : 'Ativo'}) • ${maskPhoneForUI(sub.contact?.whatsapp)} / ${maskEmailForUI(sub.contact?.email)}${escapeHtml(dispatchText)}</span>
+        <div style="display:flex;gap:10px;align-items:center;">
+          ${isPendingPix ? '<button type="button" id="confirm-pix-paid-btn" class="btn-primary" style="padding:4px 10px;font-size:0.76rem;">Confirmar pagamento PIX</button>' : ''}
+          ${!optedOut ? '<button type="button" id="revoke-lgpd-consent-btn" style="background:transparent;border:none;color:#fbbf24;text-decoration:underline;cursor:pointer;">Revogar avisos</button>' : ''}
+          <button type="button" id="erase-local-sub-btn" style="background:transparent;border:none;color:#f87171;text-decoration:underline;cursor:pointer;">Apagar dados</button>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('confirm-pix-paid-btn')?.addEventListener('click', async () => {
+      sub.status = 'active_pending_backend_sync';
+      sub.startDate = todayISO();
+      const rule = PLAN_RULES[sub.planId] || PLAN_RULES.monthly;
+      sub.expirationDate = addDaysISO(sub.startDate, rule.durationDays);
+      sub.alertDate = addDaysISO(sub.startDate, rule.alertOnDay);
+      saveState();
+      const sync = await syncSubscriptionWithBackend(sub);
+      if (sync.synced) {
+        sub.status = 'active';
+        saveState();
+      }
+      renderAll();
+      const delivered = Boolean(sync.dispatch?.deliveredAny);
+      notifyUser(
+        sync.synced && delivered
+          ? `Pagamento PIX confirmado para ${sub.planLabel}! (${sync.dispatch?.channelsSummary || 'entregue'})`
+          : sync.synced
+            ? `PIX registrado, mas sem entrega real (${sync.dispatch?.channelsSummary || 'verifique variáveis no Render'}).`
+            : `PIX salvo localmente, mas falhou ao sincronizar (${sync.error || 'sem resposta'}).`,
+        5000
+      );
+    });
+
+    document.getElementById('revoke-lgpd-consent-btn')?.addEventListener('click', () => {
+      sub.notifications = { whatsappEnabled: false, emailEnabled: false, optedOut: true, optedOutAt: new Date().toISOString() };
+      recordLgpdConsent({ action: 'consent_revoked_opt_out', email: sub.contact?.email, phone: sub.contact?.whatsapp, planId: sub.planId });
+      saveState();
+      renderAll();
+      notifyUser('Alertas desativados localmente conforme LGPD.', 3000);
+    });
+
+    document.getElementById('erase-local-sub-btn')?.addEventListener('click', () => {
+      state.subscription = null;
+      state.lastNotificationDispatch = null;
+      state.lgpdConsentLog = [];
+      saveState();
+      renderAll();
+      notifyUser('Dados locais da assinatura removidos.', 2500);
+    });
   }function resolvePlanKey(rawKey) {
     const k = String(rawKey ?? '').trim().toLowerCase();
     if (!k) return 'monthly';
@@ -1261,6 +1839,7 @@
       subscriptionId: `sub_${Date.now()}`,
       planId: rule.id,
       planLabel: rule.label,
+      priceBRL: rule.priceBRL,
       paymentMethod: method,
       status: status || 'active_pending_backend_sync',
       startDate,
@@ -1295,6 +1874,7 @@
           subscriptionId: record.subscriptionId,
           planId: record.planId,
           planName: record.planLabel,
+          priceBRL: record.priceBRL,
           mode: isTrial ? 'trial' : 'upgrade',
           isTrial,
           paymentMethod: record.paymentMethod,
@@ -1490,6 +2070,130 @@
       renderAll();
       notifyUser('Dados locais da assinatura removidos.', 2500);
     });
+  }
+
+  async function fetchAdminDashboard() {
+    const statusEl = document.getElementById('admin-auth-status');
+    const subsTbody = document.getElementById('admin-subscriptions-tbody');
+    const auditTbody = document.getElementById('admin-audit-tbody');
+    const key = getAdminApiKey();
+
+    if (!key) {
+      if (statusEl) statusEl.textContent = 'Informe a chave ADMIN_API_KEY e clique em Autenticar.';
+      if (subsTbody) subsTbody.innerHTML = '';
+      if (auditTbody) auditTbody.innerHTML = '';
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/subscriptions', {
+        headers: { 'x-api-key': key }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (statusEl) statusEl.textContent = `${data?.error || 'Falha de autenticação no Admin.'} (HTTP ${res.status})`;
+        return;
+      }
+
+      const s = data.summary || {};
+      const setTxt = (id, txt) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = txt;
+      };
+
+      setTxt('admin-mrr', formatBRL(s.mrrEstimated));
+      setTxt('admin-arr', formatBRL(s.arrEstimated));
+      setTxt('admin-active', String(s.activeCount ?? 0));
+      setTxt('admin-mix', `${s.monthlySubscribers ?? 0} / ${s.annualSubscribers ?? 0}`);
+      setTxt('admin-trials', String(s.trialCount ?? 0));
+      setTxt('admin-flow', `${s.joinsCount ?? 0} / ${s.exitsCount ?? 0}`);
+
+      if (statusEl) {
+        statusEl.textContent = `Autenticado • ${data.count ?? 0} registro(s) • PIX pendente: ${s.pendingPixCount ?? 0} • Pausados: ${s.optedOutCount ?? 0}`;
+      }
+
+      const subs = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+      if (subsTbody) {
+        subsTbody.innerHTML = subs.length
+          ? subs
+              .map((r) => `
+                <tr>
+                  <td>${escapeHtml(r.name || '-')} <br><small style="color:var(--text-secondary);">${escapeHtml(maskEmailForUI(r.email))}</small></td>
+                  <td>${escapeHtml(r.planName || '-')}</td>
+                  <td>${escapeHtml(r.status || '-')}</td>
+                  <td>${escapeHtml(formatDateBR(r.expiresAt))}</td>
+                  <td style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button type="button" class="btn-secondary admin-sub-activate" data-id="${escapeHtml(r.id)}" style="padding:4px 8px;font-size:0.75rem;">Ativar</button>
+                    <button type="button" class="btn-secondary admin-sub-pause" data-id="${escapeHtml(r.id)}" style="padding:4px 8px;font-size:0.75rem;">Pausar</button>
+                    <button type="button" class="admin-sub-delete" data-id="${escapeHtml(r.id)}" style="background:transparent;border:1px solid rgba(248,113,113,0.4);color:#f87171;padding:4px 8px;border-radius:6px;font-size:0.75rem;cursor:pointer;">Excluir</button>
+                  </td>
+                </tr>
+              `)
+              .join('')
+          : '<tr><td colspan="5" style="color:var(--text-secondary);">Nenhum assinante registrado.</td></tr>';
+
+        subsTbody.querySelectorAll('.admin-sub-activate').forEach((btn) => {
+          btn.addEventListener('click', () => updateAdminSubscriptionStatus(btn.dataset.id, 'active'));
+        });
+        subsTbody.querySelectorAll('.admin-sub-pause').forEach((btn) => {
+          btn.addEventListener('click', () => updateAdminSubscriptionStatus(btn.dataset.id, 'opted_out'));
+        });
+        subsTbody.querySelectorAll('.admin-sub-delete').forEach((btn) => {
+          btn.addEventListener('click', () => deleteAdminSubscription(btn.dataset.id));
+        });
+      }
+
+      const audit = Array.isArray(data.audit) ? data.audit : [];
+      if (auditTbody) {
+        auditTbody.innerHTML = audit.length
+          ? audit
+              .slice(0, 30)
+              .map((ev) => `
+                <tr>
+                  <td>${escapeHtml(formatDateTimeBR(ev.timestamp))}</td>
+                  <td>${escapeHtml(ev.type)}</td>
+                  <td>${escapeHtml(maskEmailForUI(ev.email))}</td>
+                  <td>${escapeHtml(ev.planName || '-')}</td>
+                  <td>${escapeHtml(ev.note || '-')}</td>
+                </tr>
+              `)
+              .join('')
+          : '<tr><td colspan="5" style="color:var(--text-secondary);">Sem movimentação registrada.</td></tr>';
+      }
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Erro de rede ao consultar o painel Admin (${err?.message || 'falha desconhecida'}).`;
+    }
+  }
+
+  async function updateAdminSubscriptionStatus(id, status) {
+    const key = getAdminApiKey();
+    if (!key || !id) return;
+    const res = await fetch(`/api/admin/subscriptions/${encodeURIComponent(id)}/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': key },
+      body: JSON.stringify({ status })
+    });
+    if (res.ok) {
+      notifyUser('Status do assinante atualizado.', 2500);
+      fetchAdminDashboard();
+    } else {
+      notifyUser(`Falha ao atualizar status (HTTP ${res.status}).`, 3000);
+    }
+  }
+
+  async function deleteAdminSubscription(id) {
+    const key = getAdminApiKey();
+    if (!key || !id) return;
+    const res = await fetch(`/api/admin/subscriptions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: { 'x-api-key': key }
+    });
+    if (res.ok) {
+      notifyUser('Assinante removido.', 2500);
+      fetchAdminDashboard();
+    } else {
+      notifyUser(`Falha ao remover assinante (HTTP ${res.status}).`, 3000);
+    }
   }
 
   async function activatePlanFlow(planKey, paymentMethod, options = {}) {
@@ -1755,6 +2459,10 @@
     });
     if (sectionId === 'plans-section') {
       renderSubscriptionsSection();
+    } else if (sectionId === 'admin-section') {
+      const keyInput = document.getElementById('admin-key-input');
+      if (keyInput && !keyInput.value) keyInput.value = getAdminApiKey();
+      fetchAdminDashboard();
     }
   }
 
@@ -1789,6 +2497,38 @@
       state.hideBalance = !state.hideBalance;
       saveState();
       renderAll();
+    });
+
+    document.getElementById('admin-save-key-btn')?.addEventListener('click', () => {
+      const key = document.getElementById('admin-key-input')?.value || '';
+      setAdminApiKey(key);
+      fetchAdminDashboard();
+    });
+
+    document.getElementById('admin-clear-key-btn')?.addEventListener('click', () => {
+      setAdminApiKey('');
+      const inp = document.getElementById('admin-key-input');
+      if (inp) inp.value = '';
+      fetchAdminDashboard();
+    });
+
+    document.getElementById('admin-refresh-btn')?.addEventListener('click', () => {
+      fetchAdminDashboard();
+    });
+
+    document.getElementById('admin-check-alerts-btn')?.addEventListener('click', async () => {
+      const key = getAdminApiKey();
+      if (!key) {
+        notifyUser('Autentique com ADMIN_API_KEY primeiro.', 3000);
+        return;
+      }
+      const res = await fetch('/api/subscriptions/check-alerts', {
+        method: 'POST',
+        headers: { 'x-api-key': key }
+      });
+      const data = await res.json().catch(() => ({}));
+      notifyUser(res.ok ? `Checagem concluída (${data.dispatchesCount ?? 0} disparo(s)).` : 'Falha ao checar alertas.', 3500);
+      fetchAdminDashboard();
     });
 
     const txForm = document.getElementById('transaction-form');

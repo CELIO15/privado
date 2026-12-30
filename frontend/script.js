@@ -3,7 +3,6 @@
 
   const STORAGE_KEY = 'meu_financeiro_state_v1';
   const SESSION_KEY = 'meu_financeiro_session_v1';
-  const ADMIN_KEY_STORAGE = 'meu_financeiro_admin_key_v1';
   const SUBSCRIPTION_ENDPOINT = '/api/subscriptions/checkout';
 
   const EXAMPLE_EMAILS = new Set([
@@ -14,9 +13,9 @@
   ]);
 
   const PLAN_RULES = {
-    trial_7d: { id: 'trial_7d', label: 'Teste Grátis (7 Dias)', priceBRL: 0, durationDays: 7, alertOnDay: 6, summary: '7 dias grátis com aviso no 6º dia.' },
-    monthly: { id: 'monthly', label: 'Plano Mensal', priceBRL: 19.9, durationDays: 30, alertOnDay: 27, summary: 'R$ 19,90/mês com aviso prévio.' },
-    annual: { id: 'annual', label: 'Plano Anual', priceBRL: 149.9, durationDays: 365, alertOnDay: 358, summary: 'R$ 149,90/ano com aviso prévio.' }
+    trial_7d: { id: 'trial_7d', label: 'Teste Grátis (7 Dias)', priceBRL: 0, durationDays: 7, alertOnDay: 6 },
+    monthly: { id: 'monthly', label: 'Plano Mensal', priceBRL: 19.9, durationDays: 30, alertOnDay: 27 },
+    annual: { id: 'annual', label: 'Plano Anual', priceBRL: 149.9, durationDays: 365, alertOnDay: 358 }
   };
 
   let activeRecognition = null;
@@ -26,6 +25,7 @@
   let isScanningReceipt = false;
   let checkoutContactValidated = false;
   let adminSubscriptionsCache = [];
+  let currentSessionUser = null;
 
   const defaultState = () => ({
     transactions: [],
@@ -39,7 +39,6 @@
     filterSearch: '',
     subscription: null,
     lastNotificationDispatch: null,
-    lgpdConsentLog: [],
     isRecording: false
   });
 
@@ -144,30 +143,31 @@
   }
 
   function getSessionUser() {
+    if (currentSessionUser) return currentSessionUser;
     try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (_) { return null; }
   }
 
   function setSessionUser(user) {
+    currentSessionUser = user || null;
     try {
       if (!user) localStorage.removeItem(SESSION_KEY);
       else localStorage.setItem(SESSION_KEY, JSON.stringify(user));
     } catch (_) {}
   }
 
-  function getAdminApiKey() {
-    try { return sessionStorage.getItem(ADMIN_KEY_STORAGE) || ''; } catch (_) { return ''; }
+  function isAdminRole() {
+    return getSessionUser()?.role === 'admin';
   }
 
-  function setAdminApiKey(key) {
-    try {
-      if (!key) sessionStorage.removeItem(ADMIN_KEY_STORAGE);
-      else sessionStorage.setItem(ADMIN_KEY_STORAGE, String(key).trim());
-    } catch (_) {}
-  }
-
-  function isAdminUnlocked() {
-    const navBtn = document.getElementById('nav-admin-btn');
-    return Boolean(getAdminApiKey() || window.location.hash === '#admin' || navBtn?.getAttribute('data-admin-unlocked') === 'true');
+  function syncAdminNavVisibility() {
+    const navAdminBtn = document.getElementById('nav-admin-btn');
+    if (!navAdminBtn) return;
+    const allowed = isAdminRole();
+    navAdminBtn.setAttribute('data-admin-unlocked', allowed ? 'true' : 'false');
+    if (!allowed) {
+      const adminSec = document.getElementById('admin-section');
+      if (adminSec && adminSec.style.display !== 'none') switchSection('dashboard-section');
+    }
   }
 
   function getUserStorageKey() {
@@ -225,7 +225,7 @@
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch(url, { ...options, signal: controller.signal });
+      const res = await fetch(url, { credentials: 'include', ...options, signal: controller.signal });
       const data = await res.json().catch(() => ({}));
       return { res, data };
     } finally {
@@ -822,14 +822,11 @@
   async function fetchAdminDashboard() {
     const statusEl = document.getElementById('admin-auth-status');
     const auditTbody = document.getElementById('admin-audit-tbody');
-    const key = getAdminApiKey();
-    if (!key) {
-      if (statusEl) statusEl.textContent = 'Informe a chave de gestor e clique em Autenticar.';
-      return;
-    }
-    const { res, data } = await fetchJsonWithTimeout('/api/subscriptions', { headers: { 'x-api-key': key } });
+    if (!isAdminRole()) return;
+
+    const { res, data } = await fetchJsonWithTimeout('/api/subscriptions');
     if (!res.ok) {
-      if (statusEl) statusEl.textContent = `${data?.error || 'Falha de autenticação no Admin.'} (HTTP ${res.status})`;
+      if (statusEl) statusEl.textContent = `${data?.error || 'Falha ao carregar painel.'} (HTTP ${res.status})`;
       return;
     }
     const s = data.summary || {};
@@ -840,7 +837,7 @@
     setTxt('admin-mix', `${s.monthlySubscribers ?? 0} / ${s.annualSubscribers ?? 0}`);
     setTxt('admin-trials', String(s.trialCount ?? 0));
     setTxt('admin-flow', `${s.joinsCount ?? 0} / ${s.exitsCount ?? 0}`);
-    if (statusEl) statusEl.textContent = `Autenticado • ${data.count ?? 0} registro(s)`;
+    if (statusEl) statusEl.textContent = `Gestor autenticado (${maskEmailForUI(getSessionUser()?.email)}) • ${data.count ?? 0} registro(s)`;
 
     adminSubscriptionsCache = Array.isArray(data.subscriptions) ? data.subscriptions : [];
     renderAdminSubscriptionsTable();
@@ -862,23 +859,18 @@
   }
 
   async function updateAdminSubscriptionStatus(id, status) {
-    const key = getAdminApiKey();
-    if (!key || !id) return;
+    if (!isAdminRole() || !id) return;
     const { res } = await fetchJsonWithTimeout(`/api/admin/subscriptions/${encodeURIComponent(id)}/status`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-api-key': key },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status })
     });
     if (res.ok) { notifyUser('Status atualizado.', 2500); fetchAdminDashboard(); }
   }
 
   async function deleteAdminSubscription(id) {
-    const key = getAdminApiKey();
-    if (!key || !id) return;
-    const { res } = await fetchJsonWithTimeout(`/api/admin/subscriptions/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      headers: { 'x-api-key': key }
-    });
+    if (!isAdminRole() || !id) return;
+    const { res } = await fetchJsonWithTimeout(`/api/admin/subscriptions/${encodeURIComponent(id)}`, { method: 'DELETE' });
     if (res.ok) { notifyUser('Assinante removido.', 2500); fetchAdminDashboard(); }
   }
 
@@ -911,18 +903,24 @@
   }
 
   function switchSection(sectionId) {
-    if (sectionId === 'admin-section' && !isAdminUnlocked()) sectionId = 'dashboard-section';
+    if (sectionId === 'admin-section' && !isAdminRole()) sectionId = 'dashboard-section';
     document.querySelectorAll('.app-section').forEach((sec) => { sec.style.display = sec.id === sectionId ? 'flex' : 'none'; });
     document.querySelectorAll('.nav-item').forEach((btn) => btn.classList.toggle('active', btn.dataset.section === sectionId));
     if (sectionId === 'plans-section') renderSubscriptionsSection();
-    else if (sectionId === 'admin-section') {
-      const keyInput = document.getElementById('admin-key-input');
-      if (keyInput && !keyInput.value) keyInput.value = getAdminApiKey();
-      fetchAdminDashboard();
-    }
+    else if (sectionId === 'admin-section') fetchAdminDashboard();
+  }
+
+  function syncAuthScreens() {
+    const authenticated = Boolean(getSessionUser());
+    const authScreen = document.getElementById('auth-screen');
+    const appScreen = document.getElementById('app-screen');
+    if (authScreen) authScreen.style.display = authenticated ? 'none' : 'flex';
+    if (appScreen) appScreen.style.display = authenticated ? 'flex' : 'none';
+    syncAdminNavVisibility();
   }
 
   function renderAll() {
+    syncAuthScreens();
     renderSidebarPlanBadge();
     renderDashboard();
     renderTransactions();
@@ -932,6 +930,30 @@
   }
 
   function bindEvents() {
+    document.getElementById('login-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = String(document.getElementById('login-email')?.value || '').trim().toLowerCase();
+      const password = String(document.getElementById('login-password')?.value || '');
+      const errEl = document.getElementById('login-error');
+      if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+
+      const { res, data } = await fetchJsonWithTimeout('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password })
+      });
+      if (!res.ok || !data?.user) {
+        if (errEl) { errEl.textContent = data?.error || 'Não foi possível entrar.'; errEl.style.display = 'block'; }
+        return;
+      }
+      setSessionUser(data.user);
+      Object.assign(state, loadState());
+      switchSection('dashboard-section');
+      renderAll();
+      if (isAdminRole()) fetchAdminDashboard();
+      notifyUser(data.user.role === 'admin' ? 'Sessão de gestor iniciada.' : 'Sessão iniciada.', 2500);
+    });
+
     document.querySelectorAll('.nav-item[data-section]').forEach((btn) => btn.addEventListener('click', () => switchSection(btn.dataset.section)));
     document.querySelectorAll('.revenue-period-btn[data-period]').forEach((btn) => btn.addEventListener('click', () => {
       state.revenuePeriod = btn.dataset.period || 'all';
@@ -942,16 +964,14 @@
     document.getElementById('home-sub-action-btn')?.addEventListener('click', () => switchSection('plans-section'));
     document.getElementById('toggle-balance-btn')?.addEventListener('click', () => { state.hideBalance = !state.hideBalance; saveState(); renderAll(); });
 
-    document.getElementById('logout-btn')?.addEventListener('click', () => {
+    document.getElementById('logout-btn')?.addEventListener('click', async () => {
+      await fetchJsonWithTimeout('/api/auth/logout', { method: 'POST' }).catch(() => {});
       setSessionUser(null);
-      setAdminApiKey('');
       state.subscription = null;
       state.lastNotificationDispatch = null;
-      saveState();
-      document.getElementById('nav-admin-btn')?.setAttribute('data-admin-unlocked', 'false');
-      switchSection('dashboard-section');
-      renderAll();
-      notifyUser('Sessão encerrada e dados locais limpos.', 2500);
+      adminSubscriptionsCache = [];
+      syncAuthScreens();
+      notifyUser('Sessão encerrada.', 2500);
     });
 
     document.getElementById('open-checkout-btn')?.addEventListener('click', () => {
@@ -967,18 +987,10 @@
       document.getElementById('pix-payment-box').style.display = 'none';
     });
 
-    document.getElementById('admin-save-key-btn')?.addEventListener('click', () => { setAdminApiKey(document.getElementById('admin-key-input')?.value || ''); fetchAdminDashboard(); });
-    document.getElementById('admin-clear-key-btn')?.addEventListener('click', () => {
-      setAdminApiKey('');
-      document.getElementById('nav-admin-btn')?.setAttribute('data-admin-unlocked', 'false');
-      switchSection('dashboard-section');
-    });
     document.getElementById('admin-refresh-btn')?.addEventListener('click', fetchAdminDashboard);
     document.getElementById('admin-search-input')?.addEventListener('input', renderAdminSubscriptionsTable);
     document.getElementById('admin-export-csv-btn')?.addEventListener('click', async () => {
-      const key = getAdminApiKey();
-      if (!key) { notifyUser('Autentique-se como gestor primeiro.', 3000); return; }
-      const res = await fetch('/api/admin/subscriptions/export.csv', { headers: { 'x-api-key': key } });
+      const res = await fetch('/api/admin/subscriptions/export.csv', { credentials: 'include' });
       if (!res.ok) { notifyUser('Falha ao exportar CSV.', 3000); return; }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
@@ -991,9 +1003,7 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
     document.getElementById('admin-check-alerts-btn')?.addEventListener('click', async () => {
-      const key = getAdminApiKey();
-      if (!key) return;
-      const { res, data } = await fetchJsonWithTimeout('/api/subscriptions/check-alerts', { method: 'POST', headers: { 'x-api-key': key } });
+      const { res, data } = await fetchJsonWithTimeout('/api/subscriptions/check-alerts', { method: 'POST' });
       notifyUser(res.ok ? `Checagem concluída (${data.dispatchesCount ?? 0} disparo(s)).` : 'Falha ao checar alertas.', 3500);
       fetchAdminDashboard();
     });
@@ -1098,9 +1108,17 @@
     });
   }
 
-  function init() {
-    renderAll();
+  async function init() {
     bindEvents();
+    const { res, data } = await fetchJsonWithTimeout('/api/auth/session').catch(() => ({ res: { ok: false }, data: {} }));
+    if (res.ok && data?.authenticated && data?.user) {
+      setSessionUser(data.user);
+      Object.assign(state, loadState());
+    } else {
+      setSessionUser(null);
+    }
+    renderAll();
+    if (isAdminRole()) fetchAdminDashboard();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

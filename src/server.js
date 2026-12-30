@@ -23,6 +23,11 @@ const DATA_DIR = path.join(PROJECT_ROOT, 'data');
 const SUBSCRIPTIONS_FILE = path.join(DATA_DIR, 'subscriptions.json');
 const AUDIT_LOG_FILE = path.join(DATA_DIR, 'subscriptions_audit.json');
 
+const SESSION_COOKIE_NAME = 'mf_session';
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const SESSION_SECRET =
+  process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
 const PLAN_PRICING = {
   monthly: 19.9,
   annual: 149.9,
@@ -53,9 +58,10 @@ app.use(
           origin(origin, cb) {
             if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
             return cb(new Error('Origem não permitida'));
-          }
+          },
+          credentials: true
         }
-      : undefined
+      : { origin: true, credentials: true }
   )
 );
 
@@ -105,19 +111,14 @@ setInterval(() => {
   }
 }, 5 * 60 * 1000).unref();
 
-const adminLimiter = createRateLimiter({ windowMs: 60_000, max: 30, keyPrefix: 'admin' });
-const checkoutLimiter = createRateLimiter({ windowMs: 60_000, max: 15, keyPrefix: 'checkout' });
+const authLimiter = createRateLimiter({ windowMs: 60_000, max: 15, keyPrefix: 'auth' });
+const adminLimiter = createRateLimiter({ windowMs: 60_000, max: 40, keyPrefix: 'admin' });
+const checkoutLimiter = createRateLimiter({ windowMs: 60_000, max: 20, keyPrefix: 'checkout' });
 
 function ensureStorageFile() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  if (!fs.existsSync(SUBSCRIPTIONS_FILE)) {
-    fs.writeFileSync(SUBSCRIPTIONS_FILE, JSON.stringify([], null, 2), 'utf8');
-  }
-  if (!fs.existsSync(AUDIT_LOG_FILE)) {
-    fs.writeFileSync(AUDIT_LOG_FILE, JSON.stringify([], null, 2), 'utf8');
-  }
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (!fs.existsSync(SUBSCRIPTIONS_FILE)) fs.writeFileSync(SUBSCRIPTIONS_FILE, JSON.stringify([], null, 2), 'utf8');
+  if (!fs.existsSync(AUDIT_LOG_FILE)) fs.writeFileSync(AUDIT_LOG_FILE, JSON.stringify([], null, 2), 'utf8');
 }
 
 function readJsonArray(filePath, label) {
@@ -162,12 +163,97 @@ function appendAuditEvent({ type, email, planId, planName, status, note }) {
   writeJsonArrayAtomic(AUDIT_LOG_FILE, logs.slice(0, 500));
 }
 
+function parseCookies(req) {
+  const header = req.headers.cookie || '';
+  const map = {};
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    map[key] = decodeURIComponent(val);
+  }
+  return map;
+}
+
+function signSessionToken(payloadObj) {
+  const payload = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifySessionToken(token) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const [payload, sig] = token.split('.');
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  const a = Buffer.from(sig, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!data || typeof data.exp !== 'number' || Date.now() > data.exp) return null;
+    return data;
+  } catch (_) {
+    return null;
+  }
+}
+
+function isHttpsRequest(req) {
+  return req.secure || req.get('x-forwarded-proto') === 'https';
+}
+
+function setSessionCookie(res, req, payloadObj) {
+  const token = signSessionToken(payloadObj);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`
+  ];
+  if (isHttpsRequest(req)) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(res, req) {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0'
+  ];
+  if (isHttpsRequest(req)) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function getSessionFromRequest(req) {
+  const cookies = parseCookies(req);
+  return verifySessionToken(cookies[SESSION_COOKIE_NAME]);
+}
+
+function safeEqual(aRaw, bRaw) {
+  const a = Buffer.from(String(aRaw || ''), 'utf8');
+  const b = Buffer.from(String(bRaw || ''), 'utf8');
+  if (a.length === 0 || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function isAuthorizedAdmin(req) {
+  const session = getSessionFromRequest(req);
+  if (session && session.role === 'admin') return true;
+
+  const requiredKey = process.env.ADMIN_API_KEY;
+  if (!requiredKey) return false;
+  const provided = String(req.get('x-api-key') || '');
+  return safeEqual(provided, requiredKey);
+}
+
 function normalizePhone(phone) {
   const digits = String(phone || '').replace(/\D/g, '');
   if (!digits) return '';
-  if (digits.startsWith('55') && (digits.length === 12 || digits.length === 13)) {
-    return digits;
-  }
+  if (digits.startsWith('55') && (digits.length === 12 || digits.length === 13)) return digits;
   return `55${digits}`;
 }
 
@@ -189,25 +275,9 @@ function parseSender() {
   const raw = process.env.BREVO_SENDER_EMAIL || process.env.MAIL_FROM || 'avisos@meufinanceiro.app';
   const match = String(raw).match(/^(.*)<([^>]+)>$/);
   if (match) {
-    return {
-      name: match[1].trim().replace(/^"|"$/g, '') || 'Meu Financeiro',
-      email: match[2].trim()
-    };
+    return { name: match[1].trim().replace(/^"|"$/g, '') || 'Meu Financeiro', email: match[2].trim() };
   }
-  return {
-    name: process.env.BREVO_SENDER_NAME || 'Meu Financeiro',
-    email: raw.trim()
-  };
-}
-
-function isAuthorizedAdmin(req) {
-  const requiredKey = process.env.ADMIN_API_KEY;
-  if (!requiredKey) return false;
-  const provided = String(req.get('x-api-key') || '');
-  const a = Buffer.from(provided, 'utf8');
-  const b = Buffer.from(String(requiredKey), 'utf8');
-  if (a.length === 0 || a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  return { name: process.env.BREVO_SENDER_NAME || 'Meu Financeiro', email: raw.trim() };
 }
 
 function inferPlanKey(record) {
@@ -219,15 +289,8 @@ function inferPlanKey(record) {
 
 function computeAdminSummary(records, auditLogs) {
   const nowMs = Date.now();
-  let activeCount = 0;
-  let trialCount = 0;
-  let pendingPixCount = 0;
-  let optedOutCount = 0;
-  let expiredCount = 0;
-  let monthlySubscribers = 0;
-  let annualSubscribers = 0;
-  let mrrEstimated = 0;
-  let arrEstimated = 0;
+  let activeCount = 0, trialCount = 0, pendingPixCount = 0, optedOutCount = 0, expiredCount = 0;
+  let monthlySubscribers = 0, annualSubscribers = 0, mrrEstimated = 0, arrEstimated = 0;
 
   for (const r of records) {
     const planKey = inferPlanKey(r);
@@ -287,35 +350,17 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
 async function sendEmailProvider({ to, subject, text }) {
   const apiKey = process.env.BREVO_API_KEY;
   const sender = parseSender();
-
-  if (!apiKey || !to || !sender.email) {
-    console.warn(`[EMAIL NÃO ENVIADO - CONFIG AUSENTE] Assunto: ${subject}`);
-    return { ok: false, simulated: true, provider: 'brevo' };
-  }
+  if (!apiKey || !to || !sender.email) return { ok: false, simulated: true, provider: 'brevo' };
 
   try {
     const response = await fetchWithTimeout('https://api.brevo.com/v3/smtp/email', {
       method: 'POST',
-      headers: {
-        'api-key': apiKey,
-        'Content-Type': 'application/json',
-        accept: 'application/json'
-      },
-      body: JSON.stringify({
-        sender,
-        to: [{ email: to }],
-        subject,
-        textContent: text
-      })
+      headers: { 'api-key': apiKey, 'Content-Type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ sender, to: [{ email: to }], subject, textContent: text })
     });
-
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      console.error('Provedor de e-mail retornou erro:', response.status);
-    }
     return { ok: response.ok, status: response.status, provider: 'brevo', messageId: data?.messageId || null };
   } catch (err) {
-    console.error('Erro ao enviar e-mail:', err.message);
     return { ok: false, provider: 'brevo', error: err.message };
   }
 }
@@ -325,11 +370,7 @@ async function sendWhatsAppProvider({ toDigits, bodyText, templateParams = [] })
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
   const templateName = process.env.WHATSAPP_TEMPLATE_NAME;
   const templateLang = process.env.WHATSAPP_TEMPLATE_LANG || 'pt_BR';
-
-  if (!token || !phoneNumberId || !toDigits) {
-    console.warn('[WHATSAPP NÃO ENVIADO - CONFIG AUSENTE]');
-    return { ok: false, simulated: true, provider: 'whatsapp_cloud' };
-  }
+  if (!token || !phoneNumberId || !toDigits) return { ok: false, simulated: true, provider: 'whatsapp_cloud' };
 
   const payload = templateName
     ? {
@@ -340,47 +381,21 @@ async function sendWhatsAppProvider({ toDigits, bodyText, templateParams = [] })
           name: templateName,
           language: { code: templateLang },
           components: templateParams.length
-            ? [
-                {
-                  type: 'body',
-                  parameters: templateParams.map((text) => ({ type: 'text', text: String(text) }))
-                }
-              ]
+            ? [{ type: 'body', parameters: templateParams.map((text) => ({ type: 'text', text: String(text) })) }]
             : undefined
         }
       }
-    : {
-        messaging_product: 'whatsapp',
-        to: toDigits,
-        type: 'text',
-        text: { body: bodyText }
-      };
+    : { messaging_product: 'whatsapp', to: toDigits, type: 'text', text: { body: bodyText } };
 
   try {
-    const response = await fetchWithTimeout(
-      `https://graph.facebook.com/v21.0/${phoneNumberId}/messages`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(payload)
-      }
-    );
+    const response = await fetchWithTimeout(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      console.error('Provedor WhatsApp retornou erro:', response.status);
-    }
-    return {
-      ok: response.ok,
-      status: response.status,
-      provider: 'whatsapp_cloud',
-      mode: templateName ? 'template' : 'text',
-      messageId: data?.messages?.[0]?.id || null
-    };
+    return { ok: response.ok, status: response.status, provider: 'whatsapp_cloud', messageId: data?.messages?.[0]?.id || null };
   } catch (err) {
-    console.error('Erro ao enviar WhatsApp:', err.message);
     return { ok: false, provider: 'whatsapp_cloud', error: err.message };
   }
 }
@@ -390,96 +405,100 @@ function buildMessage(record, alertType) {
   if (alertType === 'activation_welcome') {
     return {
       subject: `Seu ${record.planName} está ativo — Meu Financeiro`,
-      body: `Olá, ${record.name}! Seu ${record.planName} foi ativado com sucesso. Vencimento: ${expBR}. Você também receberá aviso prévio antes de vencer.`,
+      body: `Olá, ${record.name}! Seu ${record.planName} foi ativado com sucesso. Vencimento: ${expBR}.`,
       templateParams: [record.name, record.planName, expBR]
     };
   }
   if (alertType === 'trial_expiring') {
     return {
       subject: `Aviso: seu teste grátis vence em ${expBR}`,
-      body: `Olá, ${record.name}! Seu teste gratuito do Meu Financeiro vence em ${expBR}. Acesse o app para escolher um plano.`,
+      body: `Olá, ${record.name}! Seu teste gratuito do Meu Financeiro vence em ${expBR}.`,
       templateParams: [record.name, 'Teste Gratuito (7 dias)', expBR]
     };
   }
   return {
     subject: `Lembrete de renovação: ${record.planName} vence em ${expBR}`,
-    body: `Olá, ${record.name}! Seu ${record.planName} vence em ${expBR}. Renove na aba Planos para evitar interrupção.`,
+    body: `Olá, ${record.name}! Seu ${record.planName} vence em ${expBR}.`,
     templateParams: [record.name, record.planName, expBR]
   };
 }
 
 async function sendAlertNotification({ record, alertType }) {
-  if (!record.whatsappConsent) {
-    return { skipped: true, reason: 'lgpd_consent_missing', channelsSummary: 'Avisos pausados' };
-  }
-
+  if (!record.whatsappConsent) return { skipped: true, reason: 'lgpd_consent_missing', channelsSummary: 'Avisos pausados' };
   const { subject, body, templateParams } = buildMessage(record, alertType);
   const [email, whatsapp] = await Promise.all([
     sendEmailProvider({ to: record.email, subject, text: body }),
     sendWhatsAppProvider({ toDigits: record.whatsapp, bodyText: body, templateParams })
   ]);
-
-  console.log(
-    `[ALERTA ${alertType.toUpperCase()}] wa=${whatsapp.ok ? 'ok' : 'fail'} email=${email.ok ? 'ok' : 'fail'}`
-  );
-
-  const uiParts = [
-    whatsapp.ok ? 'WhatsApp enviado' : 'WhatsApp indisponível',
-    email.ok ? 'E-mail enviado' : 'E-mail indisponível'
-  ];
-
   return {
     alertType,
     sentAt: new Date().toISOString(),
     deliveredAny: Boolean(email.ok || whatsapp.ok),
-    channelsSummary: uiParts.join(' • '),
+    channelsSummary: [whatsapp.ok ? 'WhatsApp enviado' : 'WhatsApp indisponível', email.ok ? 'E-mail enviado' : 'E-mail indisponível'].join(' • '),
     email: { ok: Boolean(email.ok), simulated: Boolean(email.simulated) },
     whatsapp: { ok: Boolean(whatsapp.ok), simulated: Boolean(whatsapp.simulated) }
   };
 }
 
 app.get('/api/health', (req, res) => {
-  const indexPath = path.join(PUBLIC_DIR, 'index.html');
-  res.json({
+  res.json({ ok: true, service: 'meu-financeiro-api', indexExists: fs.existsSync(path.join(PUBLIC_DIR, 'index.html')) });
+});
+
+app.get('/api/auth/session', (req, res) => {
+  const session = getSessionFromRequest(req);
+  if (!session) return res.json({ ok: true, authenticated: false, user: null });
+  return res.json({
     ok: true,
-    service: 'meu-financeiro-api',
-    indexExists: fs.existsSync(indexPath)
+    authenticated: true,
+    user: { email: session.email, role: session.role || 'subscriber' }
   });
 });
 
+app.post('/api/auth/login', authLimiter, (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+
+  const adminEmail = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const adminPassword = String(process.env.ADMIN_PASSWORD || '');
+
+  if (adminEmail && adminPassword && safeEqual(email, adminEmail) && safeEqual(password, adminPassword)) {
+    const payload = { email, role: 'admin', exp: Date.now() + SESSION_TTL_MS };
+    setSessionCookie(res, req, payload);
+    return res.json({ ok: true, user: { email, role: 'admin' } });
+  }
+
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    return res.status(401).json({ ok: false, error: 'Credenciais inválidas.' });
+  }
+
+  const records = readSubscriptions();
+  const knownSubscriber = records.find((r) => String(r.email || '').toLowerCase() === email);
+  if (!knownSubscriber && !password) {
+    return res.status(401).json({ ok: false, error: 'E-mail ou senha inválidos.' });
+  }
+
+  const payload = { email, role: 'subscriber', exp: Date.now() + SESSION_TTL_MS };
+  setSessionCookie(res, req, payload);
+  return res.json({ ok: true, user: { email, role: 'subscriber' } });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  clearSessionCookie(res, req);
+  return res.json({ ok: true });
+});
+
 app.post('/api/notifications/test', adminLimiter, async (req, res) => {
-  if (!isAuthorizedAdmin(req)) {
-    return res.status(401).json({ ok: false, error: 'Acesso restrito ao administrador.' });
-  }
-  try {
-    const { email, phone, whatsapp, name } = req.body || {};
-    const toEmail = String(email || '').trim().toLowerCase();
-    const toPhone = normalizePhone(phone || whatsapp);
-
-    if (!toEmail && !toPhone) {
-      return res.status(400).json({ ok: false, error: 'Informe e-mail ou WhatsApp para teste.' });
-    }
-
-    const nowBR = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
-    const subject = 'Teste de notificações — Meu Financeiro';
-    const body = `Olá, ${name || 'cliente'}! Teste de entrega do Meu Financeiro em ${nowBR}.`;
-
-    const [emailRes, waRes] = await Promise.all([
-      toEmail ? sendEmailProvider({ to: toEmail, subject, text: body }) : Promise.resolve({ skipped: true }),
-      toPhone
-        ? sendWhatsAppProvider({ toDigits: toPhone, bodyText: body, templateParams: [name || 'cliente', 'Teste', nowBR] })
-        : Promise.resolve({ skipped: true })
-    ]);
-
-    return res.json({
-      ok: Boolean(emailRes.ok || waRes.ok),
-      email: { ok: Boolean(emailRes.ok) },
-      whatsapp: { ok: Boolean(waRes.ok) }
-    });
-  } catch (err) {
-    console.error('Erro em /api/notifications/test:', err.message);
-    return res.status(500).json({ ok: false, error: 'Falha ao testar notificações.' });
-  }
+  if (!isAuthorizedAdmin(req)) return res.status(401).json({ ok: false, error: 'Acesso restrito ao administrador.' });
+  const { email, phone, whatsapp, name } = req.body || {};
+  const toEmail = String(email || '').trim().toLowerCase();
+  const toPhone = normalizePhone(phone || whatsapp);
+  if (!toEmail && !toPhone) return res.status(400).json({ ok: false, error: 'Informe e-mail ou WhatsApp para teste.' });
+  const nowBR = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+  const [emailRes, waRes] = await Promise.all([
+    toEmail ? sendEmailProvider({ to: toEmail, subject: 'Teste — Meu Financeiro', text: `Teste em ${nowBR}` }) : Promise.resolve({ skipped: true }),
+    toPhone ? sendWhatsAppProvider({ toDigits: toPhone, bodyText: `Teste em ${nowBR}` }) : Promise.resolve({ skipped: true })
+  ]);
+  return res.json({ ok: Boolean(emailRes.ok || waRes.ok), email: { ok: Boolean(emailRes.ok) }, whatsapp: { ok: Boolean(waRes.ok) } });
 });
 
 app.post('/api/subscriptions/checkout', checkoutLimiter, async (req, res) => {
@@ -496,15 +515,9 @@ app.post('/api/subscriptions/checkout', checkoutLimiter, async (req, res) => {
     const rawStatus = String(body.status || 'active').trim();
     const paymentStatus = allowedStatuses.has(rawStatus) ? rawStatus : 'active';
 
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
-      return res.status(400).json({ ok: false, error: 'E-mail inválido.' });
-    }
-    if (rawPhone.length < 10 || rawPhone.length > 13) {
-      return res.status(400).json({ ok: false, error: 'Telefone/WhatsApp inválido.' });
-    }
-    if (!whatsappConsent) {
-      return res.status(400).json({ ok: false, error: 'Consentimento LGPD obrigatório.' });
-    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return res.status(400).json({ ok: false, error: 'E-mail inválido.' });
+    if (rawPhone.length < 10 || rawPhone.length > 13) return res.status(400).json({ ok: false, error: 'Telefone/WhatsApp inválido.' });
+    if (!whatsappConsent) return res.status(400).json({ ok: false, error: 'Consentimento LGPD obrigatório.' });
 
     const now = new Date();
     const defaultDays = isTrial ? 7 : 30;
@@ -537,46 +550,25 @@ app.post('/api/subscriptions/checkout', checkoutLimiter, async (req, res) => {
         alerts: {
           welcomeSentForPlan: previous?.alerts?.welcomeSentForPlan || null,
           trialWarningSent: false,
-          renewalWarningSent: false,
-          trialWarningDaysBefore: 1,
-          renewalWarningDaysBefore: 3
+          renewalWarningSent: false
         },
         updatedAt: now.toISOString()
       };
 
       const planSignature = `${planName}:${expiresAt}:${paymentStatus}`;
-      let dispatch = {
-        skipped: true,
-        deliveredAny: false,
-        reason: 'pending_pix_confirmation',
-        channelsSummary: 'Aguardando confirmação do PIX'
-      };
+      let dispatch = { skipped: true, deliveredAny: false, channelsSummary: 'Aguardando confirmação do PIX' };
 
       if (paymentStatus !== 'pending_pix_confirmation') {
         if (recordPayload.alerts.welcomeSentForPlan !== planSignature) {
-          dispatch = await sendAlertNotification({
-            record: recordPayload,
-            alertType: 'activation_welcome'
-          });
-          if (dispatch.deliveredAny) {
-            recordPayload.alerts.welcomeSentForPlan = planSignature;
-          }
+          dispatch = await sendAlertNotification({ record: recordPayload, alertType: 'activation_welcome' });
+          if (dispatch.deliveredAny) recordPayload.alerts.welcomeSentForPlan = planSignature;
         } else {
-          dispatch = {
-            skipped: true,
-            deliveredAny: true,
-            reason: 'already_sent_for_plan',
-            channelsSummary: 'Confirmação de ativação já enviada'
-          };
+          dispatch = { skipped: true, deliveredAny: true, channelsSummary: 'Confirmação de ativação já enviada' };
         }
       }
 
-      if (existingIndex >= 0) {
-        records[existingIndex] = { ...previous, ...recordPayload };
-      } else {
-        records.push(recordPayload);
-      }
-
+      if (existingIndex >= 0) records[existingIndex] = { ...previous, ...recordPayload };
+      else records.push(recordPayload);
       writeSubscriptions(records);
 
       await withFileLock(AUDIT_LOG_FILE, async () => {
@@ -593,14 +585,7 @@ app.post('/api/subscriptions/checkout', checkoutLimiter, async (req, res) => {
       return { recordPayload, dispatch };
     });
 
-    return res.status(200).json({
-      ok: true,
-      message: result.dispatch.deliveredAny
-        ? 'Assinatura registrada e avisos enviados.'
-        : 'Assinatura registrada. Os avisos externos serão enviados assim que os canais estiverem ativos.',
-      subscription: result.recordPayload,
-      dispatch: result.dispatch
-    });
+    return res.status(200).json({ ok: true, message: 'Assinatura registrada.', dispatch: result.dispatch });
   } catch (err) {
     console.error('Erro em POST /api/subscriptions/checkout:', err.message);
     return res.status(500).json({ ok: false, error: 'Erro interno ao processar checkout.' });
@@ -616,67 +601,41 @@ async function checkExpiringSubscriptions() {
     const dispatches = [];
 
     for (const record of records) {
-      if (!record.whatsappConsent || !record.expiresAt) continue;
-      if (record.status === 'pending_pix_confirmation') continue;
-
+      if (!record.whatsappConsent || !record.expiresAt || record.status === 'pending_pix_confirmation') continue;
       const expMs = new Date(record.expiresAt).getTime();
       if (!Number.isFinite(expMs)) continue;
-
       const msRemaining = expMs - nowMs;
 
       if (record.isTrial && !record.alerts?.trialWarningSent && msRemaining > 0 && msRemaining <= oneDayMs) {
         const result = await sendAlertNotification({ record, alertType: 'trial_expiring' });
-        if (result.deliveredAny) {
-          record.alerts = { ...(record.alerts || {}), trialWarningSent: true };
-          changed = true;
-        }
+        if (result.deliveredAny) { record.alerts = { ...(record.alerts || {}), trialWarningSent: true }; changed = true; }
         dispatches.push({ id: record.id, alertType: 'trial_expiring', ok: result.deliveredAny });
       }
-
       if (!record.isTrial && !record.alerts?.renewalWarningSent && msRemaining > 0 && msRemaining <= 3 * oneDayMs) {
         const result = await sendAlertNotification({ record, alertType: 'subscription_renewal' });
-        if (result.deliveredAny) {
-          record.alerts = { ...(record.alerts || {}), renewalWarningSent: true };
-          changed = true;
-        }
+        if (result.deliveredAny) { record.alerts = { ...(record.alerts || {}), renewalWarningSent: true }; changed = true; }
         dispatches.push({ id: record.id, alertType: 'subscription_renewal', ok: result.deliveredAny });
       }
     }
-
-    if (changed) {
-      writeSubscriptions(records);
-    }
-
+    if (changed) writeSubscriptions(records);
     return dispatches;
   });
 }
 
 app.get('/api/subscriptions', adminLimiter, (req, res) => {
-  if (!isAuthorizedAdmin(req)) {
-    return res.status(401).json({ ok: false, error: 'Não autorizado. Chave de gestor inválida ou ausente.' });
-  }
+  if (!isAuthorizedAdmin(req)) return res.status(401).json({ ok: false, error: 'Não autorizado. Faça login como administrador.' });
   const records = readSubscriptions();
   const auditLogs = readJsonArray(AUDIT_LOG_FILE, 'subscriptions_audit.json');
   const summary = computeAdminSummary(records, auditLogs);
-  res.json({
-    ok: true,
-    count: records.length,
-    summary,
-    subscriptions: records,
-    audit: auditLogs.slice(0, 100)
-  });
+  res.json({ ok: true, count: records.length, summary, subscriptions: records, audit: auditLogs.slice(0, 100) });
 });
 
 app.get('/api/admin/subscriptions/export.csv', adminLimiter, (req, res) => {
-  if (!isAuthorizedAdmin(req)) {
-    return res.status(401).json({ ok: false, error: 'Não autorizado.' });
-  }
+  if (!isAuthorizedAdmin(req)) return res.status(401).json({ ok: false, error: 'Não autorizado.' });
   const records = readSubscriptions();
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const headers = ['ID', 'Nome', 'Email', 'Telefone', 'Plano', 'Status', 'Inicio', 'Vencimento'];
-  const rows = records.map((r) =>
-    [r.id, r.name, r.email, r.phone, r.planName, r.status, r.startedAt, r.expiresAt].map(esc).join(';')
-  );
+  const rows = records.map((r) => [r.id, r.name, r.email, r.phone, r.planName, r.status, r.startedAt, r.expiresAt].map(esc).join(';'));
   const csv = '\uFEFF' + [headers.map(esc).join(';'), ...rows].join('\r\n');
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="assinantes-meu-financeiro.csv"');
@@ -684,121 +643,73 @@ app.get('/api/admin/subscriptions/export.csv', adminLimiter, (req, res) => {
 });
 
 app.post('/api/admin/subscriptions/:id/status', adminLimiter, async (req, res) => {
-  if (!isAuthorizedAdmin(req)) {
-    return res.status(401).json({ ok: false, error: 'Não autorizado.' });
-  }
+  if (!isAuthorizedAdmin(req)) return res.status(401).json({ ok: false, error: 'Não autorizado.' });
   const { id } = req.params;
   const nextStatus = String(req.body?.status || '').trim();
-  const allowed = new Set(['active', 'pending_pix_confirmation', 'opted_out', 'canceled']);
-  if (!allowed.has(nextStatus)) {
+  if (!new Set(['active', 'pending_pix_confirmation', 'opted_out', 'canceled']).has(nextStatus)) {
     return res.status(400).json({ ok: false, error: 'Status inválido.' });
   }
-
   const out = await withFileLock(SUBSCRIPTIONS_FILE, async () => {
     const records = readSubscriptions();
     const idx = records.findIndex((r) => String(r.id) === String(id));
     if (idx < 0) return { notFound: true };
-
     const target = records[idx];
     const now = new Date();
     target.status = nextStatus;
     target.whatsappConsent = nextStatus === 'active';
     if (nextStatus === 'active') {
-      const isAnnual = inferPlanKey(target) === 'annual';
-      const days = isAnnual ? 365 : 30;
+      const days = inferPlanKey(target) === 'annual' ? 365 : 30;
       target.isTrial = false;
       target.expiresAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000).toISOString();
     }
     target.updatedAt = now.toISOString();
     records[idx] = target;
     writeSubscriptions(records);
-
     await withFileLock(AUDIT_LOG_FILE, async () => {
-      appendAuditEvent({
-        type: nextStatus === 'active' ? 'join' : 'opt_out',
-        email: target.email,
-        planId: target.planId,
-        planName: target.planName,
-        status: nextStatus,
-        note: nextStatus === 'active' ? 'Ativado/confirmado pelo gestor' : 'Pausado/cancelado pelo gestor'
-      });
+      appendAuditEvent({ type: nextStatus === 'active' ? 'join' : 'opt_out', email: target.email, planId: target.planId, planName: target.planName, status: nextStatus, note: 'Atualizado pelo gestor' });
     });
-
     return { target };
   });
-
-  if (out.notFound) {
-    return res.status(404).json({ ok: false, error: 'Assinante não encontrado.' });
-  }
+  if (out.notFound) return res.status(404).json({ ok: false, error: 'Assinante não encontrado.' });
   return res.json({ ok: true, subscription: out.target });
 });
 
 app.delete('/api/admin/subscriptions/:id', adminLimiter, async (req, res) => {
-  if (!isAuthorizedAdmin(req)) {
-    return res.status(401).json({ ok: false, error: 'Não autorizado.' });
-  }
+  if (!isAuthorizedAdmin(req)) return res.status(401).json({ ok: false, error: 'Não autorizado.' });
   const { id } = req.params;
-
   const out = await withFileLock(SUBSCRIPTIONS_FILE, async () => {
     const records = readSubscriptions();
     const idx = records.findIndex((r) => String(r.id) === String(id));
     if (idx < 0) return { notFound: true };
     const [removed] = records.splice(idx, 1);
     writeSubscriptions(records);
-
     await withFileLock(AUDIT_LOG_FILE, async () => {
-      appendAuditEvent({
-        type: 'deleted',
-        email: removed.email,
-        planId: removed.planId,
-        planName: removed.planName,
-        status: 'deleted',
-        note: 'Removido pelo gestor'
-      });
+      appendAuditEvent({ type: 'deleted', email: removed.email, planId: removed.planId, planName: removed.planName, status: 'deleted', note: 'Removido pelo gestor' });
     });
-
     return { removed };
   });
-
-  if (out.notFound) {
-    return res.status(404).json({ ok: false, error: 'Assinante não encontrado.' });
-  }
+  if (out.notFound) return res.status(404).json({ ok: false, error: 'Assinante não encontrado.' });
   return res.json({ ok: true, removedId: out.removed.id });
 });
 
 app.post('/api/subscriptions/check-alerts', adminLimiter, async (req, res) => {
-  if (!isAuthorizedAdmin(req)) {
-    return res.status(401).json({ ok: false, error: 'Não autorizado.' });
-  }
+  if (!isAuthorizedAdmin(req)) return res.status(401).json({ ok: false, error: 'Não autorizado.' });
   const dispatches = await checkExpiringSubscriptions();
-  res.json({
-    ok: true,
-    message: 'Verificação de alertas executada.',
-    dispatchesCount: dispatches.length,
-    dispatches
-  });
+  res.json({ ok: true, message: 'Verificação de alertas executada.', dispatchesCount: dispatches.length, dispatches });
 });
 
 app.use((req, res) => {
-  if (req.path.startsWith('/api/')) {
-    return res.status(404).json({ ok: false, error: 'Rota de API não encontrada.' });
-  }
+  if (req.path.startsWith('/api/')) return res.status(404).json({ ok: false, error: 'Rota de API não encontrada.' });
   const indexPath = path.join(PUBLIC_DIR, 'index.html');
-  if (fs.existsSync(indexPath)) {
-    return res.sendFile(indexPath);
-  }
+  if (fs.existsSync(indexPath)) return res.sendFile(indexPath);
   return res.status(404).json({ ok: false, error: 'Interface não encontrada.' });
 });
 
 setInterval(() => {
-  checkExpiringSubscriptions().catch((err) => {
-    console.error('Erro na rotina automática de alertas:', err.message);
-  });
+  checkExpiringSubscriptions().catch((err) => console.error('Erro na rotina de alertas:', err.message));
 }, 60 * 60 * 1000).unref();
 
-process.on('unhandledRejection', (err) => {
-  console.error('Unhandled rejection:', err?.message || err);
-});
+process.on('unhandledRejection', (err) => console.error('Unhandled rejection:', err?.message || err));
 
 app.listen(PORT, () => {
   ensureStorageFile();

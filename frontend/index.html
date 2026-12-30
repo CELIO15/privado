@@ -57,6 +57,16 @@
       display: none !important;
     }
 
+    .auth-card {
+      max-width: 420px;
+      width: 100%;
+      margin: 48px auto;
+      padding: 24px;
+      border-radius: 14px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(15, 23, 42, 0.92);
+    }
+
     #confirm-card-btn {
       background: linear-gradient(135deg, #34d399 0%, #10b981 48%, #064e3b 100%) !important;
       color: #ffffff !important;
@@ -166,7 +176,24 @@
   </style>
 </head>
 <body>
-  <div id="auth-screen" class="auth-container" style="display: none;"></div>
+  <div id="auth-screen" class="auth-container" style="display: none;">
+    <form id="login-form" class="auth-card">
+      <h1 class="brand-wordmark" style="font-size: 1.5rem; margin-bottom: 6px;">Meu Financeiro</h1>
+      <p style="color: var(--text-secondary); font-size: 0.88rem; margin-bottom: 16px;">
+        Acesse sua conta. O painel Admin aparece automaticamente apenas para o perfil de gestor.
+      </p>
+      <div class="form-group" style="margin-bottom: 12px;">
+        <label for="login-email">E-mail</label>
+        <input id="login-email" type="email" autocomplete="username" placeholder="seu@email.com" required />
+      </div>
+      <div class="form-group" style="margin-bottom: 16px;">
+        <label for="login-password">Senha (obrigatória para gestor)</label>
+        <input id="login-password" type="password" autocomplete="current-password" placeholder="••••••••" />
+      </div>
+      <button type="submit" class="btn-primary" style="width: 100%;">Entrar</button>
+      <p id="login-error" style="display: none; color: #fca5a5; font-size: 0.84rem; margin-top: 10px;"></p>
+    </form>
+  </div>
 
   <div id="app-screen" class="app-container">
     <aside class="sidebar no-print">
@@ -450,7 +477,7 @@
             <div>
               <h2>Painel do Gestor — Assinantes &amp; Receita</h2>
               <p style="color: var(--text-secondary); font-size: 0.86rem;">
-                Tabela base: Mensal R$ 19,90 • Anual R$ 149,90. Indicadores refletem assinaturas do servidor (separadas do saldo local do navegador).
+                Tabela base: Mensal R$ 19,90 • Anual R$ 149,90. Indicadores refletem assinaturas do servidor.
               </p>
             </div>
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
@@ -461,14 +488,11 @@
           </div>
 
           <div class="erp-toolbar">
-            <input id="admin-key-input" class="erp-input" type="password" placeholder="Chave de acesso do gestor" style="min-width: 240px;" />
-            <button type="button" id="admin-save-key-btn" class="btn-secondary">Autenticar</button>
-            <button type="button" id="admin-clear-key-btn" class="btn-secondary">Sair do Admin</button>
-            <input id="admin-search-input" class="erp-input" type="search" placeholder="Filtrar assinante..." style="margin-left: auto; min-width: 200px;" />
+            <input id="admin-search-input" class="erp-input" type="search" placeholder="Filtrar assinante..." style="min-width: 240px;" />
           </div>
 
           <div id="admin-auth-status" style="margin-bottom: 14px; font-size: 0.84rem; color: var(--text-secondary);">
-            Informe a chave de gestor para carregar os dados do servidor.
+            Sessão de administrador ativa.
           </div>
 
           <div class="admin-kpis">
@@ -519,45 +543,6 @@
   <script>
     window.GEMINI_API_KEY = window.GEMINI_API_KEY || '';
 
-    (function initAdminGate() {
-      const navAdminBtn = document.getElementById('nav-admin-btn');
-      const footerEl = document.getElementById('sidebar-footer');
-      if (!navAdminBtn) return;
-
-      function unlockAdminNav(openSection) {
-        navAdminBtn.setAttribute('data-admin-unlocked', 'true');
-        if (openSection) navAdminBtn.click();
-      }
-
-      if (window.location.hash === '#admin' || sessionStorage.getItem('meu_financeiro_admin_key_v1')) {
-        unlockAdminNav(window.location.hash === '#admin');
-      }
-
-      window.addEventListener('hashchange', () => {
-        if (window.location.hash === '#admin') unlockAdminNav(true);
-      });
-
-      document.addEventListener('keydown', (e) => {
-        if ((e.ctrlKey || e.metaKey) && e.shiftKey && String(e.key).toLowerCase() === 'a') {
-          e.preventDefault();
-          unlockAdminNav(true);
-        }
-      });
-
-      let clicks = 0;
-      let timer = null;
-      footerEl?.addEventListener('click', (e) => {
-        if (e.target && e.target.closest('#logout-btn')) return;
-        clicks += 1;
-        clearTimeout(timer);
-        timer = setTimeout(() => { clicks = 0; }, 1400);
-        if (clicks >= 5) {
-          clicks = 0;
-          unlockAdminNav(true);
-        }
-      });
-    })();
-
     window.ensureTesseractLoaded = function ensureTesseractLoaded() {
       if (window.Tesseract) return Promise.resolve(window.Tesseract);
       if (window.__tesseractLoadingPromise) return window.__tesseractLoadingPromise;
@@ -581,6 +566,6 @@
       return window.__tesseractLoadingPromise;
     };
   </script>
-  <script src="script.js?v=1.2.1" defer></script>
+  <script src="script.js?v=2.0.0" defer></script>
 </body>
 </html>

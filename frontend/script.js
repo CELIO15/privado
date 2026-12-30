@@ -495,7 +495,7 @@
             <td>${typeLabel}</td>
             <td style="color:${color};font-weight:700;white-space:nowrap;">${amountText}</td>
             <td class="no-print">
-              <button type="button" class="delete-tx-btn" data-delete-id="${escapeHtml(tx.id)}" title="Excluir lançamento" style="background:transparent;border:1px solid rgba(248,113,113,0.3);color:#f87171;cursor:pointer;padding:4px 8px;border-radius:6px;font-size:0.78rem;">Excluir</button>
+              <button type="button" class="delete-tx-btn" data-delete-id="${escapeHtml(tx.id)}" title="Excluir lançamento" aria-label="Excluir lançamento" style="background:transparent;border:none;color:#f87171;cursor:pointer;padding:4px 6px;border-radius:6px;font-size:0.95rem;">🗑️</button>
             </td>
           </tr>
         `;
@@ -808,7 +808,7 @@
             <td style="display:flex;gap:6px;flex-wrap:wrap;">
               <button type="button" class="btn-secondary admin-sub-activate" data-id="${escapeHtml(r.id)}" style="padding:4px 8px;font-size:0.75rem;">Ativar</button>
               <button type="button" class="btn-secondary admin-sub-pause" data-id="${escapeHtml(r.id)}" style="padding:4px 8px;font-size:0.75rem;">Pausar</button>
-              <button type="button" class="admin-sub-delete" data-id="${escapeHtml(r.id)}" style="background:transparent;border:1px solid rgba(248,113,113,0.4);color:#f87171;padding:4px 8px;border-radius:6px;font-size:0.75rem;cursor:pointer;">Excluir</button>
+              <button type="button" class="admin-sub-delete" data-id="${escapeHtml(r.id)}" title="Excluir assinante" aria-label="Excluir assinante" style="background:transparent;border:none;color:#f87171;padding:4px 6px;border-radius:6px;font-size:0.92rem;cursor:pointer;">🗑️</button>
             </td>
           </tr>
         `).join('')

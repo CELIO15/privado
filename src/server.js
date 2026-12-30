@@ -28,6 +28,8 @@ const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const SESSION_SECRET =
   process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
+const DEFAULT_ADMIN_EMAIL = 'celiorobertomorais@hotmail.com';
+
 const PLAN_PRICING = {
   monthly: 19.9,
   annual: 149.9,
@@ -458,7 +460,7 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
 
-  const adminEmail = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const adminEmail = String(process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).trim().toLowerCase();
   const adminPassword = String(process.env.ADMIN_PASSWORD || '');
 
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
@@ -466,7 +468,10 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
   }
 
   if (adminEmail && safeEqual(email, adminEmail)) {
-    if (!adminPassword || !safeEqual(password, adminPassword)) {
+    if (!adminPassword) {
+      return res.status(401).json({ ok: false, error: 'Configure ADMIN_PASSWORD no Render para acessar como gestor.' });
+    }
+    if (!safeEqual(password, adminPassword)) {
       return res.status(401).json({ ok: false, error: 'E-mail ou senha de administrador inválidos.' });
     }
     const payload = { email, role: 'admin', exp: Date.now() + SESSION_TTL_MS };

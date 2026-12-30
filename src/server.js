@@ -461,14 +461,17 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
   const adminEmail = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
   const adminPassword = String(process.env.ADMIN_PASSWORD || '');
 
-  if (adminEmail && adminPassword && safeEqual(email, adminEmail) && safeEqual(password, adminPassword)) {
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    return res.status(401).json({ ok: false, error: 'Credenciais inválidas.' });
+  }
+
+  if (adminEmail && safeEqual(email, adminEmail)) {
+    if (!adminPassword || !safeEqual(password, adminPassword)) {
+      return res.status(401).json({ ok: false, error: 'E-mail ou senha de administrador inválidos.' });
+    }
     const payload = { email, role: 'admin', exp: Date.now() + SESSION_TTL_MS };
     setSessionCookie(res, req, payload);
     return res.json({ ok: true, user: { email, role: 'admin' } });
-  }
-
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
-    return res.status(401).json({ ok: false, error: 'Credenciais inválidas.' });
   }
 
   const records = readSubscriptions();

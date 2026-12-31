@@ -415,9 +415,7 @@
         <text x="${width - padX}" y="${padTop - 6}" text-anchor="end" fill="#93c5fd" font-size="11" font-weight="700">Atual: ${escapeHtml(mask(lastPt.value))}</text>
       </svg>
     `;
-  }
-
-  function renderDashboard() {
+  }function renderDashboard() {
     renderHomeSubscriptionAlert();
     const { income, expense, investment, balance, referenceIncome } = computeSummary();
     const mask = (v) => (state.hideBalance ? 'R$ ••••' : formatBRL(v));
@@ -792,7 +790,9 @@
       saveState();
       renderAll();
     });
-  }function renderAdminSubscriptionsTable() {
+  }
+
+  function renderAdminSubscriptionsTable() {
     const subsTbody = document.getElementById('admin-subscriptions-tbody');
     if (!subsTbody) return;
     const q = String(document.getElementById('admin-search-input')?.value || '').trim().toLowerCase();

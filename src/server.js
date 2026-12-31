@@ -458,20 +458,29 @@ function buildMessage(record, alertType) {
   };
 }
 
-async function sendAlertNotification({ record, alertType }) {
+async function sendAlertNotification({ record, alertType, channels = { email: true, whatsapp: true } }) {
   if (!record.whatsappConsent) return { skipped: true, reason: 'lgpd_consent_missing', channelsSummary: 'Avisos pausados' };
   const { subject, body, templateParams } = buildMessage(record, alertType);
+
   const [email, whatsapp] = await Promise.all([
-    sendEmailProvider({ to: record.email, subject, text: body }),
-    sendWhatsAppProvider({ toDigits: record.whatsapp, bodyText: body, templateParams })
+    channels.email
+      ? sendEmailProvider({ to: record.email, subject, text: body })
+      : Promise.resolve({ ok: true, skipped: true, error: null }),
+    channels.whatsapp
+      ? sendWhatsAppProvider({ toDigits: record.whatsapp, bodyText: body, templateParams })
+      : Promise.resolve({ ok: true, skipped: true, error: null })
   ]);
+
   return {
     alertType,
     sentAt: new Date().toISOString(),
     deliveredAny: Boolean(email.ok || whatsapp.ok),
-    channelsSummary: [whatsapp.ok ? 'WhatsApp enviado' : 'WhatsApp indisponível', email.ok ? 'E-mail enviado' : 'E-mail indisponível'].join(' • '),
-    email: { ok: Boolean(email.ok), simulated: Boolean(email.simulated), error: email.error || null },
-    whatsapp: { ok: Boolean(whatsapp.ok), simulated: Boolean(whatsapp.simulated), error: whatsapp.error || null }
+    channelsSummary: [
+      whatsapp.ok ? 'WhatsApp enviado' : 'WhatsApp indisponível',
+      email.ok ? 'E-mail enviado' : 'E-mail indisponível'
+    ].join(' • '),
+    email: { ok: Boolean(email.ok), skipped: Boolean(email.skipped), simulated: Boolean(email.simulated), error: email.error || null },
+    whatsapp: { ok: Boolean(whatsapp.ok), skipped: Boolean(whatsapp.skipped), simulated: Boolean(whatsapp.simulated), error: whatsapp.error || null }
   };
 }
 
@@ -504,6 +513,7 @@ app.post('/webhook', (req, res) => {
       const changes = Array.isArray(entry.changes) ? entry.changes : [];
       for (const change of changes) {
         const value = change.value || {};
+
         const messages = Array.isArray(value.messages) ? value.messages : [];
         for (const msg of messages) {
           console.log('[Webhook WhatsApp] Mensagem recebida:', {
@@ -511,6 +521,23 @@ app.post('/webhook', (req, res) => {
             type: msg.type,
             text: msg.text?.body || null
           });
+        }
+
+        const statuses = Array.isArray(value.statuses) ? value.statuses : [];
+        for (const st of statuses) {
+          const payload = {
+            id: st.id,
+            recipient_id: st.recipient_id,
+            status: st.status,
+            timestamp: st.timestamp,
+            errors: st.errors || null
+          };
+
+          if (st.status === 'failed' || (Array.isArray(st.errors) && st.errors.length > 0)) {
+            console.error('[Webhook WhatsApp] Falha na entrega:', JSON.stringify(payload));
+          } else {
+            console.log('[Webhook WhatsApp] Status de entrega:', JSON.stringify(payload));
+          }
         }
       }
     }
@@ -624,6 +651,7 @@ app.post('/api/subscriptions/checkout', checkoutLimiter, async (req, res) => {
       const records = readSubscriptions();
       const existingIndex = records.findIndex((item) => item.email === email);
       const previous = existingIndex >= 0 ? records[existingIndex] : null;
+      const prevAlerts = previous?.alerts || {};
 
       const recordPayload = {
         id: previous ? previous.id : `${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
@@ -643,9 +671,11 @@ app.post('/api/subscriptions/checkout', checkoutLimiter, async (req, res) => {
         trialEndsAt: isTrial ? expiresAt : previous?.trialEndsAt || null,
         expiresAt,
         alerts: {
-          welcomeSentForPlan: previous?.alerts?.welcomeSentForPlan || null,
-          trialWarningSent: false,
-          renewalWarningSent: false
+          welcomeSentForPlan: prevAlerts.welcomeSentForPlan || null,
+          emailWelcomeSentForPlan: prevAlerts.emailWelcomeSentForPlan || null,
+          whatsappWelcomeSentForPlan: prevAlerts.whatsappWelcomeSentForPlan || null,
+          trialWarningSent: Boolean(prevAlerts.trialWarningSent),
+          renewalWarningSent: Boolean(prevAlerts.renewalWarningSent)
         },
         updatedAt: now.toISOString()
       };
@@ -654,9 +684,25 @@ app.post('/api/subscriptions/checkout', checkoutLimiter, async (req, res) => {
       let dispatch = { skipped: true, deliveredAny: false, channelsSummary: 'Aguardando confirmação do PIX' };
 
       if (paymentStatus !== 'pending_pix_confirmation') {
-        if (recordPayload.alerts.welcomeSentForPlan !== planSignature) {
-          dispatch = await sendAlertNotification({ record: recordPayload, alertType: 'activation_welcome' });
-          if (dispatch.deliveredAny) recordPayload.alerts.welcomeSentForPlan = planSignature;
+        const needsEmail = recordPayload.alerts.emailWelcomeSentForPlan !== planSignature;
+        const needsWhatsApp = recordPayload.alerts.whatsappWelcomeSentForPlan !== planSignature;
+
+        if (needsEmail || needsWhatsApp) {
+          dispatch = await sendAlertNotification({
+            record: recordPayload,
+            alertType: 'activation_welcome',
+            channels: { email: needsEmail, whatsapp: needsWhatsApp }
+          });
+
+          if (dispatch.email?.ok) {
+            recordPayload.alerts.emailWelcomeSentForPlan = planSignature;
+          }
+          if (dispatch.whatsapp?.ok) {
+            recordPayload.alerts.whatsappWelcomeSentForPlan = planSignature;
+          }
+          if (dispatch.email?.ok && dispatch.whatsapp?.ok) {
+            recordPayload.alerts.welcomeSentForPlan = planSignature;
+          }
         } else {
           dispatch = { skipped: true, deliveredAny: true, channelsSummary: 'Confirmação de ativação já enviada' };
         }
@@ -703,13 +749,19 @@ async function checkExpiringSubscriptions() {
 
       if (record.isTrial && !record.alerts?.trialWarningSent && msRemaining > 0 && msRemaining <= oneDayMs) {
         const result = await sendAlertNotification({ record, alertType: 'trial_expiring' });
-        if (result.deliveredAny) { record.alerts = { ...(record.alerts || {}), trialWarningSent: true }; changed = true; }
-        dispatches.push({ id: record.id, alertType: 'trial_expiring', ok: result.deliveredAny });
+        if (result.whatsapp?.ok) {
+          record.alerts = { ...(record.alerts || {}), trialWarningSent: true };
+          changed = true;
+        }
+        dispatches.push({ id: record.id, alertType: 'trial_expiring', ok: result.whatsapp?.ok || result.deliveredAny });
       }
       if (!record.isTrial && !record.alerts?.renewalWarningSent && msRemaining > 0 && msRemaining <= 3 * oneDayMs) {
         const result = await sendAlertNotification({ record, alertType: 'subscription_renewal' });
-        if (result.deliveredAny) { record.alerts = { ...(record.alerts || {}), renewalWarningSent: true }; changed = true; }
-        dispatches.push({ id: record.id, alertType: 'subscription_renewal', ok: result.deliveredAny });
+        if (result.whatsapp?.ok) {
+          record.alerts = { ...(record.alerts || {}), renewalWarningSent: true };
+          changed = true;
+        }
+        dispatches.push({ id: record.id, alertType: 'subscription_renewal', ok: result.whatsapp?.ok || result.deliveredAny });
       }
     }
     if (changed) writeSubscriptions(records);

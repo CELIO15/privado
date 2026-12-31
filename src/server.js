@@ -362,8 +362,18 @@ async function sendEmailProvider({ to, subject, text }) {
       body: JSON.stringify({ sender, to: [{ email: to }], subject, textContent: text })
     });
     const data = await response.json().catch(() => ({}));
-    return { ok: response.ok, status: response.status, provider: 'brevo', messageId: data?.messageId || null };
+    if (!response.ok) {
+      console.error('[E-mail/Brevo] Erro:', response.status, JSON.stringify(data));
+    }
+    return {
+      ok: response.ok,
+      status: response.status,
+      provider: 'brevo',
+      messageId: data?.messageId || null,
+      error: response.ok ? null : data?.message || `HTTP ${response.status}`
+    };
   } catch (err) {
+    console.error('[E-mail/Brevo] Falha na requisição:', err.message);
     return { ok: false, provider: 'brevo', error: err.message };
   }
 }
@@ -373,7 +383,15 @@ async function sendWhatsAppProvider({ toDigits, bodyText, templateParams = [] })
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
   const templateName = process.env.WHATSAPP_TEMPLATE_NAME;
   const templateLang = process.env.WHATSAPP_TEMPLATE_LANG || 'pt_BR';
-  if (!token || !phoneNumberId || !toDigits) return { ok: false, simulated: true, provider: 'whatsapp_cloud' };
+
+  if (!token || !phoneNumberId || !toDigits) {
+    console.warn('[WhatsApp] Variáveis ausentes ou telefone vazio:', {
+      hasToken: Boolean(token),
+      hasPhoneNumberId: Boolean(phoneNumberId),
+      toDigits
+    });
+    return { ok: false, simulated: true, provider: 'whatsapp_cloud', error: 'missing_whatsapp_env_or_phone' };
+  }
 
   const payload = templateName
     ? {
@@ -397,8 +415,22 @@ async function sendWhatsAppProvider({ toDigits, bodyText, templateParams = [] })
       body: JSON.stringify(payload)
     });
     const data = await response.json().catch(() => ({}));
-    return { ok: response.ok, status: response.status, provider: 'whatsapp_cloud', messageId: data?.messages?.[0]?.id || null };
+
+    if (!response.ok) {
+      console.error('[WhatsApp] Erro da Meta:', response.status, JSON.stringify(data));
+    } else {
+      console.log('[WhatsApp] Enviado com sucesso:', data?.messages?.[0]?.id || 'sem id');
+    }
+
+    return {
+      ok: response.ok,
+      status: response.status,
+      provider: 'whatsapp_cloud',
+      messageId: data?.messages?.[0]?.id || null,
+      error: response.ok ? null : data?.error?.message || `HTTP ${response.status}`
+    };
   } catch (err) {
+    console.error('[WhatsApp] Falha na requisição:', err.message);
     return { ok: false, provider: 'whatsapp_cloud', error: err.message };
   }
 }
@@ -438,8 +470,8 @@ async function sendAlertNotification({ record, alertType }) {
     sentAt: new Date().toISOString(),
     deliveredAny: Boolean(email.ok || whatsapp.ok),
     channelsSummary: [whatsapp.ok ? 'WhatsApp enviado' : 'WhatsApp indisponível', email.ok ? 'E-mail enviado' : 'E-mail indisponível'].join(' • '),
-    email: { ok: Boolean(email.ok), simulated: Boolean(email.simulated) },
-    whatsapp: { ok: Boolean(whatsapp.ok), simulated: Boolean(whatsapp.simulated) }
+    email: { ok: Boolean(email.ok), simulated: Boolean(email.simulated), error: email.error || null },
+    whatsapp: { ok: Boolean(whatsapp.ok), simulated: Boolean(whatsapp.simulated), error: whatsapp.error || null }
   };
 }
 
@@ -557,7 +589,11 @@ app.post('/api/notifications/test', adminLimiter, async (req, res) => {
     toEmail ? sendEmailProvider({ to: toEmail, subject: 'Teste — Meu Financeiro', text: `Teste em ${nowBR}` }) : Promise.resolve({ skipped: true }),
     toPhone ? sendWhatsAppProvider({ toDigits: toPhone, bodyText: `Teste em ${nowBR}` }) : Promise.resolve({ skipped: true })
   ]);
-  return res.json({ ok: Boolean(emailRes.ok || waRes.ok), email: { ok: Boolean(emailRes.ok) }, whatsapp: { ok: Boolean(waRes.ok) } });
+  return res.json({
+    ok: Boolean(emailRes.ok || waRes.ok),
+    email: { ok: Boolean(emailRes.ok), error: emailRes.error || null },
+    whatsapp: { ok: Boolean(waRes.ok), error: waRes.error || null }
+  });
 });
 
 app.post('/api/subscriptions/checkout', checkoutLimiter, async (req, res) => {

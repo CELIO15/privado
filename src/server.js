@@ -29,6 +29,7 @@ const SESSION_SECRET =
   process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
 const DEFAULT_ADMIN_EMAIL = 'celiorobertomorais@hotmail.com';
+const WHATSAPP_VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || '';
 
 const PLAN_PRICING = {
   monthly: 19.9,
@@ -442,8 +443,58 @@ async function sendAlertNotification({ record, alertType }) {
   };
 }
 
+// ======================================================
+// WEBHOOK DO WHATSAPP CLOUD API (META)
+// ======================================================
+
+// 1) Verificação do webhook pela Meta (GET /webhook)
+app.get('/webhook', (req, res) => {
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challenge = req.query['hub.challenge'];
+
+  if (mode === 'subscribe' && WHATSAPP_VERIFY_TOKEN && safeEqual(token, WHATSAPP_VERIFY_TOKEN)) {
+    console.log('[Webhook WhatsApp] Verificação concluída com sucesso.');
+    return res.status(200).send(challenge);
+  }
+
+  console.warn('[Webhook WhatsApp] Falha na verificação do token.');
+  return res.sendStatus(403);
+});
+
+// 2) Recebimento de mensagens e eventos da Meta (POST /webhook)
+app.post('/webhook', (req, res) => {
+  const body = req.body;
+
+  if (body?.object === 'whatsapp_business_account') {
+    const entries = Array.isArray(body.entry) ? body.entry : [];
+    for (const entry of entries) {
+      const changes = Array.isArray(entry.changes) ? entry.changes : [];
+      for (const change of changes) {
+        const value = change.value || {};
+        const messages = Array.isArray(value.messages) ? value.messages : [];
+        for (const msg of messages) {
+          console.log('[Webhook WhatsApp] Mensagem recebida:', {
+            from: msg.from,
+            type: msg.type,
+            text: msg.text?.body || null
+          });
+        }
+      }
+    }
+    return res.sendStatus(200);
+  }
+
+  return res.sendStatus(404);
+});
+
 app.get('/api/health', (req, res) => {
-  res.json({ ok: true, service: 'meu-financeiro-api', indexExists: fs.existsSync(path.join(PUBLIC_DIR, 'index.html')) });
+  res.json({
+    ok: true,
+    service: 'meu-financeiro-api',
+    indexExists: fs.existsSync(path.join(PUBLIC_DIR, 'index.html')),
+    webhookConfigured: Boolean(WHATSAPP_VERIFY_TOKEN)
+  });
 });
 
 app.get('/api/auth/session', (req, res) => {

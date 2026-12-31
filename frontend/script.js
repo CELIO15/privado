@@ -221,7 +221,7 @@
     if (duration > 0) notifyUser._timer = setTimeout(() => { toast.style.display = 'none'; }, duration);
   }
 
-  async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 12000) {
+  async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 10000) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -231,6 +231,73 @@
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async function prepareReceiptImageForOcr(file) {
+    const maxDim = 1400;
+    let bitmap = null;
+    try {
+      if (typeof createImageBitmap === 'function') {
+        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      }
+    } catch (_) {
+      bitmap = null;
+    }
+
+    let source = bitmap;
+    let width = bitmap?.width || 0;
+    let height = bitmap?.height || 0;
+
+    if (!source) {
+      const imgUrl = URL.createObjectURL(file);
+      try {
+        const img = await new Promise((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = reject;
+          el.src = imgUrl;
+        });
+        source = img;
+        width = img.naturalWidth || img.width;
+        height = img.naturalHeight || img.height;
+      } finally {
+        URL.revokeObjectURL(imgUrl);
+      }
+    }
+
+    if (!width || !height) return file;
+
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    const targetW = Math.max(1, Math.round(width * scale));
+    const targetH = Math.max(1, Math.round(height * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return file;
+
+    ctx.filter = 'grayscale(1) contrast(1.35)';
+    ctx.drawImage(source, 0, 0, targetW, targetH);
+    if (bitmap && typeof bitmap.close === 'function') bitmap.close();
+
+    return await new Promise((resolve) => {
+      canvas.toBlob((blob) => resolve(blob || file), 'image/jpeg', 0.82);
+    });
+  }
+
+  function extractReceiptAmountFromText(rawText) {
+    const text = String(rawText || '');
+    const explicitMatches = [...text.matchAll(/(?:total|valor\s*(?:pago|total)?|pix|r\$)\s*[:\-]?\s*R?\$?\s*(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/gi)];
+    const candidates = explicitMatches.length
+      ? explicitMatches
+      : [...text.matchAll(/R\$\s*(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/gi)];
+
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      const parsed = sanitizeReceiptAmount(parseCurrencyInput(candidates[i][1]));
+      if (parsed) return parsed;
+    }
+    return null;
   }
 
   function downloadCsv(filename, headers, rows) {
@@ -1086,25 +1153,62 @@
     });
 
     document.getElementById('scan-receipt-btn')?.addEventListener('click', async () => {
-      const file = document.getElementById('receipt-file-input')?.files?.[0];
+      const fileInput = document.getElementById('receipt-file-input');
+      const file = fileInput?.files?.[0];
       if (!file || isScanningReceipt) { if (!file) notifyUser('Selecione um comprovante.', 2500); return; }
+      if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
+        notifyUser('Para leitura rápida no celular, envie uma foto/imagem do comprovante.', 4000);
+        return;
+      }
+
       const sig = `${file.name}:${file.size}:${file.lastModified}`;
       if (sig === lastReceiptSignature && Date.now() - lastReceiptTimestamp < 4000) return;
-      lastReceiptSignature = sig; lastReceiptTimestamp = Date.now();
+      lastReceiptSignature = sig;
+      lastReceiptTimestamp = Date.now();
       isScanningReceipt = true;
-      notifyUser('Lendo comprovante...', 0);
+      notifyUser('Otimizando e lendo comprovante...', 0);
+
       try {
         const Tesseract = window.ensureTesseractLoaded ? await window.ensureTesseractLoaded() : null;
         if (!Tesseract) { notifyUser('OCR indisponível no momento.', 3000); return; }
-        const { data } = await Tesseract.recognize(file, 'por');
-        const m = [...String(data?.text || '').matchAll(/R\$\s*(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/gi)].pop();
-        const amount = m ? sanitizeReceiptAmount(parseCurrencyInput(m[1])) : null;
-        if (amount) {
-          document.getElementById('amount').value = String(amount);
-          if (!document.getElementById('description').value) document.getElementById('description').value = 'Comprovante escaneado';
-          notifyUser(`Valor encontrado: ${formatBRL(amount)}. Revise e salve.`, 4000);
-        } else notifyUser('Valor total não identificado no comprovante.', 3500);
-      } finally { isScanningReceipt = false; }
+        const optimized = await prepareReceiptImageForOcr(file);
+        const { data } = await Tesseract.recognize(optimized, 'por');
+        const amount = extractReceiptAmountFromText(data?.text || '');
+        if (!amount) {
+          notifyUser('Valor total não identificado no comprovante.', 3500);
+          return;
+        }
+
+        const descInput = document.getElementById('description');
+        const typeSelect = document.getElementById('type');
+        const categorySelect = document.getElementById('category');
+        const dateEl = document.getElementById('date');
+        const description = String(descInput?.value || '').trim() || 'Comprovante escaneado';
+        const txDate = dateEl?.value || todayISO();
+        const txType = typeSelect?.value || 'expense';
+        const category = categorySelect?.value || 'Outros';
+
+        const added = addTransaction({
+          description,
+          amount,
+          date: txDate,
+          type: txType,
+          category,
+          totalInstallments: 1
+        });
+
+        if (added) {
+          if (descInput) descInput.value = '';
+          const amtInput = document.getElementById('amount');
+          if (amtInput) amtInput.value = '';
+          if (fileInput) fileInput.value = '';
+          notifyUser(`Comprovante lançado automaticamente: ${formatBRL(amount)}`, 4200);
+        }
+      } catch (_) {
+        notifyUser('Falha ao ler o comprovante. Tente tirar uma foto mais nítida.', 4000);
+      } finally {
+        isScanningReceipt = false;
+      }
     });
   }
 

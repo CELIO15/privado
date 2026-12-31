@@ -81,8 +81,15 @@
     }
 
     .summary-card.revenue-accumulated {
+      grid-column: 1 / -1 !important;
       border-color: rgba(56, 189, 248, 0.38);
       background: linear-gradient(135deg, rgba(14, 165, 233, 0.14), rgba(15, 23, 42, 0.65));
+    }
+
+    @media (min-width: 769px) {
+      .summary-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+      }
     }
 
     .revenue-timeline-bar {
@@ -338,7 +345,7 @@
 
           <div class="receipt-scanner-box">
             <label for="receipt-file-input" style="font-size: 0.85rem; color: var(--text-secondary);">Leitura de comprovante (IA + OCR)</label>
-            <input id="receipt-file-input" type="file" accept="image/*,application/pdf" />
+            <input id="receipt-file-input" type="file" accept="image/*" />
             <button type="button" id="scan-receipt-btn" class="scan-receipt-btn">Escanear Comprovante</button>
           </div>
         </div>
@@ -566,6 +573,6 @@
       return window.__tesseractLoadingPromise;
     };
   </script>
-  <script src="script.js?v=2.0.0" defer></script>
+  <script src="script.js?v=2.0.1" defer></script>
 </body>
 </html>

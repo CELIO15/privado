@@ -29,7 +29,7 @@ const SESSION_SECRET =
   process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
 const DEFAULT_ADMIN_EMAIL = 'celiorobertomorais@hotmail.com';
-const WHATSAPP_VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || '';
+const WHATSAPP_VERIFY_TOKEN = String(process.env.WHATSAPP_VERIFY_TOKEN || '').trim();
 
 const PLAN_PRICING = {
   monthly: 19.9,
@@ -247,9 +247,9 @@ function isAuthorizedAdmin(req) {
   const session = getSessionFromRequest(req);
   if (session && session.role === 'admin') return true;
 
-  const requiredKey = process.env.ADMIN_API_KEY;
+  const requiredKey = String(process.env.ADMIN_API_KEY || '').trim();
   if (!requiredKey) return false;
-  const provided = String(req.get('x-api-key') || '');
+  const provided = String(req.get('x-api-key') || '').trim();
   return safeEqual(provided, requiredKey);
 }
 
@@ -275,12 +275,18 @@ function parseSafeISO(rawDate, fallbackMs) {
 }
 
 function parseSender() {
-  const raw = process.env.BREVO_SENDER_EMAIL || process.env.MAIL_FROM || 'avisos@meufinanceiro.app';
-  const match = String(raw).match(/^(.*)<([^>]+)>$/);
+  const raw = String(process.env.BREVO_SENDER_EMAIL || process.env.MAIL_FROM || 'avisos@meufinanceiro.app').trim();
+  const match = raw.match(/^(.*)<([^>]+)>$/);
   if (match) {
-    return { name: match[1].trim().replace(/^"|"$/g, '') || 'Meu Financeiro', email: match[2].trim() };
+    return {
+      name: match[1].trim().replace(/^"|"$/g, '') || 'Meu Financeiro',
+      email: match[2].trim()
+    };
   }
-  return { name: process.env.BREVO_SENDER_NAME || 'Meu Financeiro', email: raw.trim() };
+  return {
+    name: String(process.env.BREVO_SENDER_NAME || 'Meu Financeiro').trim(),
+    email: raw
+  };
 }
 
 function inferPlanKey(record) {
@@ -351,9 +357,17 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
 }
 
 async function sendEmailProvider({ to, subject, text }) {
-  const apiKey = process.env.BREVO_API_KEY;
+  const apiKey = String(process.env.BREVO_API_KEY || '').trim();
   const sender = parseSender();
-  if (!apiKey || !to || !sender.email) return { ok: false, simulated: true, provider: 'brevo' };
+
+  if (!apiKey || !to || !sender.email) {
+    console.warn('[E-mail/Brevo] Variáveis ausentes ou destinatário vazio:', {
+      hasApiKey: Boolean(apiKey),
+      hasSender: Boolean(sender.email),
+      to: Boolean(to)
+    });
+    return { ok: false, simulated: true, provider: 'brevo', error: 'missing_brevo_env_or_recipient' };
+  }
 
   try {
     const response = await fetchWithTimeout('https://api.brevo.com/v3/smtp/email', {
@@ -364,6 +378,8 @@ async function sendEmailProvider({ to, subject, text }) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       console.error('[E-mail/Brevo] Erro:', response.status, JSON.stringify(data));
+    } else {
+      console.log('[E-mail/Brevo] Enviado com sucesso:', data?.messageId || 'sem id');
     }
     return {
       ok: response.ok,
@@ -379,34 +395,49 @@ async function sendEmailProvider({ to, subject, text }) {
 }
 
 async function sendWhatsAppProvider({ toDigits, bodyText, templateParams = [] }) {
-  const token = process.env.WHATSAPP_TOKEN;
-  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-  const templateName = process.env.WHATSAPP_TEMPLATE_NAME;
-  const templateLang = process.env.WHATSAPP_TEMPLATE_LANG || 'pt_BR';
+  const token = String(process.env.WHATSAPP_TOKEN || '').trim();
+  const phoneNumberId = String(process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+  const templateName = String(process.env.WHATSAPP_TEMPLATE_NAME || '').trim();
+  const templateLang = String(process.env.WHATSAPP_TEMPLATE_LANG || 'pt_BR').trim();
+  const cleanDigits = normalizePhone(toDigits);
 
-  if (!token || !phoneNumberId || !toDigits) {
+  if (!token || !phoneNumberId || !cleanDigits) {
     console.warn('[WhatsApp] Variáveis ausentes ou telefone vazio:', {
       hasToken: Boolean(token),
       hasPhoneNumberId: Boolean(phoneNumberId),
-      toDigits
+      toDigits: cleanDigits || '(vazio)'
     });
     return { ok: false, simulated: true, provider: 'whatsapp_cloud', error: 'missing_whatsapp_env_or_phone' };
   }
 
-  const payload = templateName
-    ? {
-        messaging_product: 'whatsapp',
-        to: toDigits,
-        type: 'template',
-        template: {
-          name: templateName,
-          language: { code: templateLang },
-          components: templateParams.length
-            ? [{ type: 'body', parameters: templateParams.map((text) => ({ type: 'text', text: String(text) })) }]
-            : undefined
+  let payload;
+  if (templateName) {
+    const templateObj = {
+      name: templateName,
+      language: { code: templateLang }
+    };
+    if (Array.isArray(templateParams) && templateParams.length > 0) {
+      templateObj.components = [
+        {
+          type: 'body',
+          parameters: templateParams.map((text) => ({ type: 'text', text: String(text) }))
         }
-      }
-    : { messaging_product: 'whatsapp', to: toDigits, type: 'text', text: { body: bodyText } };
+      ];
+    }
+    payload = {
+      messaging_product: 'whatsapp',
+      to: cleanDigits,
+      type: 'template',
+      template: templateObj
+    };
+  } else {
+    payload = {
+      messaging_product: 'whatsapp',
+      to: cleanDigits,
+      type: 'text',
+      text: { body: bodyText }
+    };
+  }
 
   try {
     const response = await fetchWithTimeout(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
@@ -490,16 +521,27 @@ async function sendAlertNotification({ record, alertType, channels = { email: tr
 
 // 1) Verificação do webhook pela Meta (GET /webhook)
 app.get('/webhook', (req, res) => {
-  const mode = req.query['hub.mode'];
-  const token = req.query['hub.verify_token'];
-  const challenge = req.query['hub.challenge'];
+  const mode = String(req.query['hub.mode'] || '').trim();
+  const token = String(req.query['hub.verify_token'] || '').trim();
+  const challenge = String(req.query['hub.challenge'] || '');
 
-  if (mode === 'subscribe' && WHATSAPP_VERIFY_TOKEN && safeEqual(token, WHATSAPP_VERIFY_TOKEN)) {
-    console.log('[Webhook WhatsApp] Verificação concluída com sucesso.');
-    return res.status(200).send(challenge);
+  if (!WHATSAPP_VERIFY_TOKEN) {
+    console.error('[Webhook WhatsApp] WHATSAPP_VERIFY_TOKEN não está definido no ambiente do Render.');
+    return res.sendStatus(500);
   }
 
-  console.warn('[Webhook WhatsApp] Falha na verificação do token.');
+  if (mode === 'subscribe' && safeEqual(token, WHATSAPP_VERIFY_TOKEN)) {
+    console.log('[Webhook WhatsApp] Verificação concluída com sucesso.');
+    return res.status(200).type('text/plain').send(challenge);
+  }
+
+  console.warn('[Webhook WhatsApp] Falha na verificação:', {
+    mode,
+    tokenRecebido: token ? `${token.slice(0, 3)}***` : '(vazio)',
+    tokenConfigurado: `${WHATSAPP_VERIFY_TOKEN.slice(0, 3)}***`,
+    tamanhoRecebido: token.length,
+    tamanhoConfigurado: WHATSAPP_VERIFY_TOKEN.length
+  });
   return res.sendStatus(403);
 });
 
@@ -552,7 +594,12 @@ app.get('/api/health', (req, res) => {
     ok: true,
     service: 'meu-financeiro-api',
     indexExists: fs.existsSync(path.join(PUBLIC_DIR, 'index.html')),
-    webhookConfigured: Boolean(WHATSAPP_VERIFY_TOKEN)
+    webhookConfigured: Boolean(WHATSAPP_VERIFY_TOKEN),
+    whatsappSendConfigured: Boolean(
+      String(process.env.WHATSAPP_TOKEN || '').trim() &&
+      String(process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim()
+    ),
+    emailConfigured: Boolean(String(process.env.BREVO_API_KEY || '').trim())
   });
 });
 
@@ -607,7 +654,7 @@ app.post('/api/auth/logout', (req, res) => {
 
 app.post('/api/notifications/test', adminLimiter, async (req, res) => {
   if (!isAuthorizedAdmin(req)) return res.status(401).json({ ok: false, error: 'Acesso restrito ao administrador.' });
-  const { email, phone, whatsapp, name } = req.body || {};
+  const { email, phone, whatsapp } = req.body || {};
   const toEmail = String(email || '').trim().toLowerCase();
   const toPhone = normalizePhone(phone || whatsapp);
   if (!toEmail && !toPhone) return res.status(400).json({ ok: false, error: 'Informe e-mail ou WhatsApp para teste.' });

@@ -385,11 +385,11 @@
       return;
     }
     const sig = `${file.name || 'foto'}:${file.size}:${file.lastModified || 0}`;
-    if (sig === lastReceiptSignature && Date.now() - lastReceiptTimestamp < 2500) return;
+    if (sig === lastReceiptSignature && Date.now() - lastReceiptTimestamp < 3000) return;
     lastReceiptSignature = sig;
     lastReceiptTimestamp = Date.now();
     isScanningReceipt = true;
-    notifyUser('Lendo comprovante...', 0);
+    notifyUser('Lendo nota fiscal...', 0);
     try {
       const Tesseract = window.ensureTesseractLoaded ? await window.ensureTesseractLoaded() : null;
       if (!Tesseract) {
@@ -401,10 +401,10 @@
       const amount = extractReceiptAmount(data?.text || '');
       if (amount) {
         document.getElementById('amount').value = String(amount);
-        if (!document.getElementById('description').value) document.getElementById('description').value = 'Comprovante escaneado';
+        if (!document.getElementById('description').value) document.getElementById('description').value = 'Nota fiscal escaneada';
         notifyUser(`Valor encontrado: ${formatBRL(amount)}. Revise e salve.`, 4000);
       } else {
-        notifyUser('Valor total não identificado no comprovante.', 3500);
+        notifyUser('Valor total não identificado na nota.', 3500);
       }
     } finally {
       isScanningReceipt = false;
@@ -1397,7 +1397,6 @@
 
     const receiptInput = document.getElementById('receipt-file-input');
     if (receiptInput) {
-      receiptInput.removeAttribute('capture');
       receiptInput.addEventListener('change', async (e) => {
         const file = e.target?.files?.[0];
         if (file) await runReceiptOcr(file);

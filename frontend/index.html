@@ -194,37 +194,6 @@
       box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.28) !important;
     }
 
-    #camera-capture-modal {
-      position: fixed;
-      inset: 0;
-      z-index: 9998;
-      display: none;
-      align-items: center;
-      justify-content: center;
-      background: rgba(2, 6, 23, 0.85);
-      padding: 16px;
-    }
-
-    .camera-capture-card {
-      width: 100%;
-      max-width: 460px;
-      background: #0f172a;
-      border: 1px solid rgba(148, 163, 184, 0.35);
-      border-radius: 14px;
-      padding: 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-
-    #camera-capture-video {
-      width: 100%;
-      max-height: 340px;
-      border-radius: 10px;
-      background: #020617;
-      object-fit: cover;
-    }
-
     :is(button, input, select, a):focus-visible {
       outline: 2px solid #38bdf8;
       outline-offset: 2px;
@@ -402,9 +371,8 @@
           </form>
 
           <div class="receipt-scanner-box" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <label for="receipt-file-input" style="font-size: 0.85rem; color: var(--text-secondary);">Leitura de comprovante (Foto ou Arquivo)</label>
-            <input id="receipt-file-input" type="file" accept="image/*" />
-            <button type="button" id="take-receipt-photo-btn" class="btn-secondary" style="padding:7px 12px;font-size:0.84rem;">Tirar Foto</button>
+            <label for="receipt-file-input" style="font-size: 0.85rem; color: var(--text-secondary);">Leitura de comprovante (Câmera)</label>
+            <input id="receipt-file-input" type="file" accept="image/*" capture="environment" />
             <button type="button" id="scan-receipt-btn" class="scan-receipt-btn">Escanear Comprovante</button>
           </div>
         </div>
@@ -606,20 +574,6 @@
     </main>
   </div>
 
-  <div id="camera-capture-modal" role="dialog" aria-modal="true" aria-label="Capturar foto do comprovante">
-    <div class="camera-capture-card">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong style="font-size:0.95rem;">Tirar Foto do Comprovante</strong>
-        <button type="button" id="close-camera-modal-btn" class="btn-secondary" style="padding:4px 10px;font-size:0.8rem;">Fechar</button>
-      </div>
-      <video id="camera-capture-video" autoplay playsinline muted></video>
-      <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
-        <button type="button" id="camera-fallback-file-btn" class="btn-secondary" style="padding:8px 12px;font-size:0.84rem;">Escolher Arquivo</button>
-        <button type="button" id="snap-camera-photo-btn" class="btn-primary" style="padding:8px 14px;font-size:0.84rem;">Capturar e Ler</button>
-      </div>
-    </div>
-  </div>
-
   <script>
     window.GEMINI_API_KEY = window.GEMINI_API_KEY || '';
 
@@ -646,6 +600,6 @@
       return window.__tesseractLoadingPromise;
     };
   </script>
-  <script src="script.js?v=2.0.4" defer></script>
+  <script src="script.js?v=2.0.5" defer></script>
 </body>
 </html>

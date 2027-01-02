@@ -336,7 +336,7 @@
         height = img.naturalHeight || img.height || 1;
       }
 
-      const maxSide = 1280;
+      const maxSide = 960;
       const scale = Math.min(1, maxSide / Math.max(width, height));
       const targetW = Math.max(1, Math.round(width * scale));
       const targetH = Math.max(1, Math.round(height * scale));
@@ -349,15 +349,39 @@
         if (isBitmap && source.close) source.close();
         return file;
       }
-      ctx.filter = 'grayscale(100%) contrast(135%)';
+      ctx.filter = 'grayscale(100%) contrast(130%)';
       ctx.drawImage(source, 0, 0, targetW, targetH);
       if (isBitmap && source.close) source.close();
 
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.75));
       return blob || file;
     } catch (_) {
       return file;
     }
+  }
+
+  async function extractTextFromPdfFile(file) {
+    const pdfjsLib = window.ensurePdfJsLoaded ? await window.ensurePdfJsLoaded() : null;
+    if (!pdfjsLib || !pdfjsLib.getDocument) return { text: '', pageBlob: null };
+
+    const buffer = await file.arrayBuffer();
+    const loadingTask = pdfjsLib.getDocument({ data: buffer });
+    const pdf = await loadingTask.promise;
+    const page = await pdf.getPage(1);
+
+    const textContent = await page.getTextContent().catch(() => null);
+    const text = textContent?.items?.map((it) => it.str).join(' ').trim() || '';
+    if (text.length >= 12) return { text, pageBlob: null };
+
+    const viewport = page.getViewport({ scale: 1.25 });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return { text: '', pageBlob: null };
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    const pageBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.75));
+    return { text: '', pageBlob };
   }
 
   function extractReceiptAmount(text) {
@@ -375,36 +399,76 @@
     return null;
   }
 
+  function applyAutoReceiptTransaction(amount, sourceLabel) {
+    const descEl = document.getElementById('description');
+    const amountEl = document.getElementById('amount');
+    const dateEl = document.getElementById('date');
+    const typeEl = document.getElementById('type');
+    const catEl = document.getElementById('category');
+    const instEl = document.getElementById('installments');
+
+    const description = (descEl?.value || '').trim() || `Comprovante (${sourceLabel})`;
+    const date = (dateEl?.value || '').trim() || todayISO();
+    const type = typeEl?.value || 'expense';
+    const category = catEl?.value || 'Outros';
+    const totalInstallments = instEl?.value || 1;
+
+    const added = addTransaction({ description, amount, date, type, category, totalInstallments });
+    if (added) {
+      if (descEl) descEl.value = '';
+      if (amountEl) amountEl.value = '';
+      if (instEl) instEl.value = '';
+      if (dateEl && !dateEl.value) dateEl.value = todayISO();
+      notifyUser(`Lançado automaticamente: ${formatBRL(amount)}`, 4000);
+      return true;
+    }
+    return false;
+  }
+
   async function runReceiptOcr(file) {
     if (!file || isScanningReceipt) {
-      if (!file) notifyUser('Selecione ou tire foto de um comprovante.', 2500);
+      if (!file) notifyUser('Tire uma foto ou selecione uma imagem/PDF.', 2500);
       return;
     }
-    if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '')) {
-      notifyUser('Para PDF, envie uma foto ou print da nota fiscal.', 3800);
-      return;
-    }
-    const sig = `${file.name || 'foto'}:${file.size}:${file.lastModified || 0}`;
+    const sig = `${file.name || 'comprovante'}:${file.size}:${file.lastModified || 0}`;
     if (sig === lastReceiptSignature && Date.now() - lastReceiptTimestamp < 3000) return;
     lastReceiptSignature = sig;
     lastReceiptTimestamp = Date.now();
+
     isScanningReceipt = true;
-    notifyUser('Lendo nota fiscal...', 0);
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
+    notifyUser(isPdf ? 'Lendo PDF do comprovante...' : 'Lendo comprovante...', 0);
+
     try {
-      const Tesseract = window.ensureTesseractLoaded ? await window.ensureTesseractLoaded() : null;
-      if (!Tesseract) {
-        notifyUser('OCR indisponível no momento.', 3000);
-        return;
-      }
-      const preparedImage = await preprocessReceiptImageForOcr(file);
-      const { data } = await Tesseract.recognize(preparedImage, 'por');
-      const amount = extractReceiptAmount(data?.text || '');
-      if (amount) {
-        document.getElementById('amount').value = String(amount);
-        if (!document.getElementById('description').value) document.getElementById('description').value = 'Nota fiscal escaneada';
-        notifyUser(`Valor encontrado: ${formatBRL(amount)}. Revise e salve.`, 4000);
+      let amount = null;
+
+      if (isPdf) {
+        const pdfResult = await extractTextFromPdfFile(file);
+        amount = extractReceiptAmount(pdfResult.text);
+        if (!amount && pdfResult.pageBlob) {
+          const Tesseract = window.ensureTesseractLoaded ? await window.ensureTesseractLoaded() : null;
+          if (Tesseract) {
+            const { data } = await Tesseract.recognize(pdfResult.pageBlob, 'por');
+            amount = extractReceiptAmount(data?.text || '');
+          }
+        }
       } else {
-        notifyUser('Valor total não identificado na nota.', 3500);
+        const Tesseract = window.ensureTesseractLoaded ? await window.ensureTesseractLoaded() : null;
+        if (!Tesseract) {
+          notifyUser('OCR indisponível no momento.', 3000);
+          return;
+        }
+        const preparedImage = await preprocessReceiptImageForOcr(file);
+        const { data } = await Tesseract.recognize(preparedImage, 'por');
+        amount = extractReceiptAmount(data?.text || '');
+      }
+
+      if (amount) {
+        applyAutoReceiptTransaction(amount, isPdf ? 'PDF' : 'Foto');
+      } else {
+        const amountEl = document.getElementById('amount');
+        if (amountEl) amountEl.focus();
+        notifyUser('Não foi possível identificar o valor total. Informe manualmente.', 4000);
       }
     } finally {
       isScanningReceipt = false;
@@ -1395,16 +1459,40 @@
       }
     });
 
-    const receiptInput = document.getElementById('receipt-file-input');
-    if (receiptInput) {
-      receiptInput.addEventListener('change', async (e) => {
-        const file = e.target?.files?.[0];
-        if (file) await runReceiptOcr(file);
-      });
-    }
+    const fileNameEl = document.getElementById('receipt-file-name');
+    const cameraInput = document.getElementById('receipt-camera-input');
+    const fileInput = document.getElementById('receipt-file-input');
+
+    const handleReceiptSelection = async (file, originLabel) => {
+      if (!file) return;
+      if (fileNameEl) fileNameEl.textContent = `${originLabel}: ${file.name || 'arquivo'}`;
+      if (originLabel === 'Câmera' && fileInput && typeof DataTransfer !== 'undefined') {
+        try {
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          fileInput.files = dt.files;
+        } catch (_) {}
+      }
+      await runReceiptOcr(file);
+    };
+
+    document.getElementById('take-receipt-photo-btn')?.addEventListener('click', () => {
+      cameraInput?.click();
+    });
+
+    cameraInput?.addEventListener('change', async (e) => {
+      const file = e.target?.files?.[0];
+      await handleReceiptSelection(file, 'Câmera');
+      e.target.value = '';
+    });
+
+    fileInput?.addEventListener('change', async (e) => {
+      const file = e.target?.files?.[0];
+      await handleReceiptSelection(file, 'Arquivo');
+    });
 
     document.getElementById('scan-receipt-btn')?.addEventListener('click', async () => {
-      const file = document.getElementById('receipt-file-input')?.files?.[0];
+      const file = fileInput?.files?.[0] || cameraInput?.files?.[0];
       await runReceiptOcr(file);
     });
   }

@@ -142,6 +142,78 @@
     return Number(n.toFixed(2));
   }
 
+  function setVoiceWaveActive(active) {
+    const isActive = Boolean(active);
+    state.isRecording = isActive;
+    const waveEl = document.getElementById('voice-wave');
+    const btnEl = document.getElementById('start-record-btn');
+    if (waveEl) waveEl.classList.toggle('is-recording', isActive);
+    if (btnEl) {
+      btnEl.classList.toggle('is-recording', isActive);
+      btnEl.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    }
+  }
+
+  function parseVoiceTransaction(transcript) {
+    const raw = String(transcript || '').trim();
+    const normalized = raw.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+    let type = 'expense';
+    let category = 'Outros';
+
+    if (/\b(investimento|investimentos|investir|aporte|acao|acoes|fii|fiis|tesouro|cdb|renda fixa|cripto|bitcoin|bolsa|corretora)\b/.test(normalized)) {
+      type = 'investment';
+      category = 'Investimentos';
+    } else if (/\b(entrada|entradas|receita|receitas|salario|pagamento recebido|pix recebido|venda|vendas|comissao|frete recebido|lucro|deposito|reembolso|renda)\b/.test(normalized)) {
+      type = 'income';
+      category = 'Salário';
+    } else if (/\b(saida|saidas|despesa|despesas|gasto|gastei|compra|comprei|paguei|conta|boleto|mercado|supermercado|alimentacao|lanche|almoco|jantar|farmacia|saude|aluguel|moradia|carro|combustivel|gasolina|uber|veiculo)\b/.test(normalized)) {
+      type = 'expense';
+      if (/\b(mercado|supermercado|alimentacao|lanche|almoco|jantar|padaria|acougue)\b/.test(normalized)) category = 'Alimentação';
+      else if (/\b(aluguel|condominio|luz|agua|energia|moradia)\b/.test(normalized)) category = 'Moradia';
+      else if (/\b(carro|combustivel|gasolina|uber|99|oficina|ipva|veiculo)\b/.test(normalized)) category = 'Veículo';
+      else if (/\b(farmacia|medico|consulta|exame|saude)\b/.test(normalized)) category = 'Saúde';
+    }
+
+    const match = raw.match(/(?:r\$\s*)?(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/i);
+    const amount = match ? sanitizeReceiptAmount(parseCurrencyInput(match[1])) : null;
+
+    const description = raw
+      .replace(/^(?:lancar|lançar|registrar|adicionar|colocar)\s+(?:uma?\s+)?(?:entrada|receita|saida|saída|despesa|investimento|aporte)?\s*(?:de\s+)?/i, '')
+      .slice(0, 60)
+      .trim() || (type === 'income' ? 'Entrada por voz' : type === 'investment' ? 'Investimento por voz' : 'Lançamento por voz');
+
+    return { amount, type, category, description };
+  }
+
+  async function preprocessReceiptImageForOcr(file) {
+    if (!file || typeof document === 'undefined') return file;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const maxSide = 1280;
+      const scale = Math.min(1, maxSide / Math.max(bitmap.width || 1, bitmap.height || 1));
+      const width = Math.max(1, Math.round((bitmap.width || 1) * scale));
+      const height = Math.max(1, Math.round((bitmap.height || 1) * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) {
+        bitmap.close?.();
+        return file;
+      }
+      ctx.filter = 'grayscale(100%) contrast(135%)';
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      bitmap.close?.();
+
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+      return blob || file;
+    } catch (_) {
+      return file;
+    }
+  }
+
   function getSessionUser() {
     if (currentSessionUser) return currentSessionUser;
     try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (_) { return null; }
@@ -221,7 +293,7 @@
     if (duration > 0) notifyUser._timer = setTimeout(() => { toast.style.display = 'none'; }, duration);
   }
 
-  async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 10000) {
+  async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 12000) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -231,73 +303,6 @@
     } finally {
       clearTimeout(timer);
     }
-  }
-
-  async function prepareReceiptImageForOcr(file) {
-    const maxDim = 1400;
-    let bitmap = null;
-    try {
-      if (typeof createImageBitmap === 'function') {
-        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-      }
-    } catch (_) {
-      bitmap = null;
-    }
-
-    let source = bitmap;
-    let width = bitmap?.width || 0;
-    let height = bitmap?.height || 0;
-
-    if (!source) {
-      const imgUrl = URL.createObjectURL(file);
-      try {
-        const img = await new Promise((resolve, reject) => {
-          const el = new Image();
-          el.onload = () => resolve(el);
-          el.onerror = reject;
-          el.src = imgUrl;
-        });
-        source = img;
-        width = img.naturalWidth || img.width;
-        height = img.naturalHeight || img.height;
-      } finally {
-        URL.revokeObjectURL(imgUrl);
-      }
-    }
-
-    if (!width || !height) return file;
-
-    const scale = Math.min(1, maxDim / Math.max(width, height));
-    const targetW = Math.max(1, Math.round(width * scale));
-    const targetH = Math.max(1, Math.round(height * scale));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return file;
-
-    ctx.filter = 'grayscale(1) contrast(1.35)';
-    ctx.drawImage(source, 0, 0, targetW, targetH);
-    if (bitmap && typeof bitmap.close === 'function') bitmap.close();
-
-    return await new Promise((resolve) => {
-      canvas.toBlob((blob) => resolve(blob || file), 'image/jpeg', 0.82);
-    });
-  }
-
-  function extractReceiptAmountFromText(rawText) {
-    const text = String(rawText || '');
-    const explicitMatches = [...text.matchAll(/(?:total|valor\s*(?:pago|total)?|pix|r\$)\s*[:\-]?\s*R?\$?\s*(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/gi)];
-    const candidates = explicitMatches.length
-      ? explicitMatches
-      : [...text.matchAll(/R\$\s*(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/gi)];
-
-    for (let i = candidates.length - 1; i >= 0; i--) {
-      const parsed = sanitizeReceiptAmount(parseCurrencyInput(candidates[i][1]));
-      if (parsed) return parsed;
-    }
-    return null;
   }
 
   function downloadCsv(filename, headers, rows) {
@@ -482,7 +487,9 @@
         <text x="${width - padX}" y="${padTop - 6}" text-anchor="end" fill="#93c5fd" font-size="11" font-weight="700">Atual: ${escapeHtml(mask(lastPt.value))}</text>
       </svg>
     `;
-  }function renderDashboard() {
+  }
+
+  function renderDashboard() {
     renderHomeSubscriptionAlert();
     const { income, expense, investment, balance, referenceIncome } = computeSummary();
     const mask = (v) => (state.hideBalance ? 'R$ ••••' : formatBRL(v));
@@ -694,9 +701,7 @@
       saveState();
       renderGoals();
     }));
-  }
-
-  function ensureCheckoutContactInputs() {
+  }function ensureCheckoutContactInputs() {
     const plansSection = document.getElementById('plans-section');
     if (!plansSection || document.getElementById('checkout-contact-box')) return;
     const card = plansSection.querySelector('.card');
@@ -1134,81 +1139,92 @@
 
     document.getElementById('start-record-btn')?.addEventListener('click', () => {
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SR) { notifyUser('Reconhecimento de voz não suportado neste navegador.', 3500); return; }
-      if (state.isRecording && activeRecognition) { activeRecognition.stop(); return; }
+      if (!SR) {
+        setVoiceWaveActive(false);
+        notifyUser('Reconhecimento de voz não suportado neste navegador.', 3500);
+        return;
+      }
+      if (state.isRecording && activeRecognition) {
+        activeRecognition.stop();
+        return;
+      }
       activeRecognition = new SR();
       activeRecognition.lang = 'pt-BR';
-      activeRecognition.onstart = () => { state.isRecording = true; notifyUser('Ouvindo...', 0); };
+      activeRecognition.onstart = () => {
+        setVoiceWaveActive(true);
+        notifyUser('Ouvindo...', 0);
+      };
       activeRecognition.onresult = (ev) => {
         const transcript = ev.results?.[0]?.[0]?.transcript || '';
-        const match = transcript.match(/(?:r\$\s*)?(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/i);
-        const amount = match ? sanitizeReceiptAmount(parseCurrencyInput(match[1])) : null;
-        if (amount) {
-          addTransaction({ description: transcript.slice(0, 60) || 'Lançamento por voz', amount, date: todayISO(), type: 'expense', category: 'Outros' });
-          notifyUser(`Lançado por voz: ${formatBRL(amount)}`, 3500);
-        } else notifyUser('Não consegui identificar o valor falado.', 3000);
+        const transcriptEl = document.getElementById('voice-transcript');
+        const resultBox = document.getElementById('voice-result');
+        if (transcriptEl && resultBox && transcript) {
+          transcriptEl.textContent = transcript;
+          resultBox.style.display = 'block';
+        }
+        const parsed = parseVoiceTransaction(transcript);
+        if (parsed.amount) {
+          addTransaction({
+            description: parsed.description,
+            amount: parsed.amount,
+            date: todayISO(),
+            type: parsed.type,
+            category: parsed.category
+          });
+          const labelTipo = parsed.type === 'income' ? 'Entrada' : parsed.type === 'investment' ? 'Investimento' : 'Saída';
+          notifyUser(`Lançado por voz (${labelTipo}): ${formatBRL(parsed.amount)}`, 3500);
+        } else {
+          notifyUser('Não consegui identificar o valor falado.', 3000);
+        }
       };
-      activeRecognition.onend = () => { state.isRecording = false; document.getElementById('voice-status').textContent = 'Microfone pronto.'; };
-      activeRecognition.start();
+      activeRecognition.onerror = () => {
+        setVoiceWaveActive(false);
+        const statusEl = document.getElementById('voice-status');
+        if (statusEl) statusEl.textContent = 'Falha ao capturar voz. Tente novamente.';
+      };
+      activeRecognition.onend = () => {
+        setVoiceWaveActive(false);
+        activeRecognition = null;
+        const statusEl = document.getElementById('voice-status');
+        if (statusEl) statusEl.textContent = 'Microfone pronto.';
+      };
+      try {
+        activeRecognition.start();
+      } catch (_) {
+        setVoiceWaveActive(false);
+        notifyUser('Não foi possível iniciar o microfone.', 3000);
+      }
+    });
+
+    document.getElementById('take-receipt-photo-btn')?.addEventListener('click', () => {
+      const input = document.getElementById('receipt-file-input');
+      if (!input) return;
+      input.setAttribute('capture', 'environment');
+      input.value = '';
+      input.click();
     });
 
     document.getElementById('scan-receipt-btn')?.addEventListener('click', async () => {
-      const fileInput = document.getElementById('receipt-file-input');
-      const file = fileInput?.files?.[0];
-      if (!file || isScanningReceipt) { if (!file) notifyUser('Selecione um comprovante.', 2500); return; }
-      if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
-        notifyUser('Para leitura rápida no celular, envie uma foto/imagem do comprovante.', 4000);
-        return;
-      }
-
+      const file = document.getElementById('receipt-file-input')?.files?.[0];
+      if (!file || isScanningReceipt) { if (!file) notifyUser('Selecione ou tire foto de um comprovante.', 2500); return; }
       const sig = `${file.name}:${file.size}:${file.lastModified}`;
       if (sig === lastReceiptSignature && Date.now() - lastReceiptTimestamp < 4000) return;
-      lastReceiptSignature = sig;
-      lastReceiptTimestamp = Date.now();
+      lastReceiptSignature = sig; lastReceiptTimestamp = Date.now();
       isScanningReceipt = true;
-      notifyUser('Otimizando e lendo comprovante...', 0);
-
+      notifyUser('Lendo comprovante...', 0);
       try {
         const Tesseract = window.ensureTesseractLoaded ? await window.ensureTesseractLoaded() : null;
         if (!Tesseract) { notifyUser('OCR indisponível no momento.', 3000); return; }
-        const optimized = await prepareReceiptImageForOcr(file);
-        const { data } = await Tesseract.recognize(optimized, 'por');
-        const amount = extractReceiptAmountFromText(data?.text || '');
-        if (!amount) {
-          notifyUser('Valor total não identificado no comprovante.', 3500);
-          return;
-        }
-
-        const descInput = document.getElementById('description');
-        const typeSelect = document.getElementById('type');
-        const categorySelect = document.getElementById('category');
-        const dateEl = document.getElementById('date');
-        const description = String(descInput?.value || '').trim() || 'Comprovante escaneado';
-        const txDate = dateEl?.value || todayISO();
-        const txType = typeSelect?.value || 'expense';
-        const category = categorySelect?.value || 'Outros';
-
-        const added = addTransaction({
-          description,
-          amount,
-          date: txDate,
-          type: txType,
-          category,
-          totalInstallments: 1
-        });
-
-        if (added) {
-          if (descInput) descInput.value = '';
-          const amtInput = document.getElementById('amount');
-          if (amtInput) amtInput.value = '';
-          if (fileInput) fileInput.value = '';
-          notifyUser(`Comprovante lançado automaticamente: ${formatBRL(amount)}`, 4200);
-        }
-      } catch (_) {
-        notifyUser('Falha ao ler o comprovante. Tente tirar uma foto mais nítida.', 4000);
-      } finally {
-        isScanningReceipt = false;
-      }
+        const preparedImage = await preprocessReceiptImageForOcr(file);
+        const { data } = await Tesseract.recognize(preparedImage, 'por');
+        const m = [...String(data?.text || '').matchAll(/R\$\s*(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/gi)].pop();
+        const amount = m ? sanitizeReceiptAmount(parseCurrencyInput(m[1])) : null;
+        if (amount) {
+          document.getElementById('amount').value = String(amount);
+          if (!document.getElementById('description').value) document.getElementById('description').value = 'Comprovante escaneado';
+          notifyUser(`Valor encontrado: ${formatBRL(amount)}. Revise e salve.`, 4000);
+        } else notifyUser('Valor total não identificado no comprovante.', 3500);
+      } finally { isScanningReceipt = false; }
     });
   }
 

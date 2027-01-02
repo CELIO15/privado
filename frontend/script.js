@@ -187,28 +187,70 @@
     voiceWaveTimer = setInterval(animateBars, 120);
   }
 
-  function parseVoiceTransaction(transcript) {
-    const raw = String(transcript || '').trim();
-    const normalized = raw.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  function normalizeVoiceText(raw) {
+    return String(raw || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9,\.\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function scoreVoiceTranscript(normalized) {
+    let investmentScore = 0;
+    let incomeScore = 0;
+    let expenseScore = 0;
+
+    const invPatterns = [
+      [/\binvestiment\w*\b/, 6],
+      [/\binvest\w*\b/, 5],
+      [/\baporte\w*\b/, 5],
+      [/\b(acao|acoes|fii|fiis|tesouro|cdb|lci|lca|debenture|cripto|bitcoin|etf|bolsa|corretora|poupanca|renda fixa)\b/, 4]
+    ];
+    const incPatterns = [
+      [/\b(entrada|entradas|receita|receitas|salario|salarios|renda|rendas)\b/, 6],
+      [/\b(recebi|receber|entrou|ganhei|faturei|lucro|comissao|comissoes|reembolso|deposito|pix recebido|venda|vendas)\b/, 4]
+    ];
+    const expPatterns = [
+      [/\b(saida|saidas|despesa|despesas|gasto|gastos|gastei|compra|compras|comprei|paguei|pagar|conta|contas|boleto|fatura)\b/, 4],
+      [/\b(mercado|supermercado|alimentacao|lanche|almoco|jantar|padaria|acougue|farmacia|saude|aluguel|condominio|moradia|uber|combustivel|gasolina|veiculo)\b/, 2]
+    ];
+
+    for (const [re, w] of invPatterns) if (re.test(normalized)) investmentScore += w;
+    for (const [re, w] of incPatterns) if (re.test(normalized)) incomeScore += w;
+    for (const [re, w] of expPatterns) if (re.test(normalized)) expenseScore += w;
+
+    return { investmentScore, incomeScore, expenseScore };
+  }
+
+  function parseVoiceTransaction(transcriptOrAlternatives) {
+    const candidates = Array.isArray(transcriptOrAlternatives)
+      ? transcriptOrAlternatives.map((t) => String(t || '').trim()).filter(Boolean)
+      : [String(transcriptOrAlternatives || '').trim()].filter(Boolean);
+
+    const raw = candidates[0] || '';
+    const joinedNormalized = candidates.map(normalizeVoiceText).join(' | ');
+    const scores = scoreVoiceTranscript(joinedNormalized);
 
     let type = 'expense';
     let category = 'Outros';
 
-    if (/(investimento|investimentos|investir|aporte|acao|acoes|fii|fiis|tesouro|cdb|renda fixa|cripto|bitcoin|bolsa|corretora|poupanca)/.test(normalized)) {
+    if (scores.investmentScore > scores.incomeScore && scores.investmentScore >= scores.expenseScore && scores.investmentScore > 0) {
       type = 'investment';
       category = 'Investimentos';
-    } else if (/(entrada|entradas|receita|receitas|salario|recebi|receber|pagamento recebido|pix recebido|venda|vendas|comissao|frete recebido|lucro|deposito|reembolso|renda|ganhei)/.test(normalized)) {
+    } else if (scores.incomeScore > scores.investmentScore && scores.incomeScore >= scores.expenseScore && scores.incomeScore > 0) {
       type = 'income';
       category = 'Salário';
-    } else if (/(saida|saidas|despesa|despesas|gasto|gastei|compra|comprei|paguei|conta|boleto|mercado|supermercado|alimentacao|lanche|almoco|jantar|farmacia|saude|aluguel|moradia|carro|combustivel|gasolina|uber|veiculo)/.test(normalized)) {
+    } else {
       type = 'expense';
-      if (/(mercado|supermercado|alimentacao|lanche|almoco|jantar|padaria|acougue)/.test(normalized)) category = 'Alimentação';
-      else if (/(aluguel|condominio|luz|agua|energia|moradia)/.test(normalized)) category = 'Moradia';
-      else if (/(carro|combustivel|gasolina|uber|99|oficina|ipva|veiculo)/.test(normalized)) category = 'Veículo';
-      else if (/(farmacia|medico|consulta|exame|saude)/.test(normalized)) category = 'Saúde';
+      if (/(mercado|supermercado|alimentacao|lanche|almoco|jantar|padaria|acougue)/.test(joinedNormalized)) category = 'Alimentação';
+      else if (/(aluguel|condominio|luz|agua|energia|moradia)/.test(joinedNormalized)) category = 'Moradia';
+      else if (/(carro|combustivel|gasolina|uber|99|oficina|ipva|veiculo)/.test(joinedNormalized)) category = 'Veículo';
+      else if (/(farmacia|medico|consulta|exame|saude)/.test(joinedNormalized)) category = 'Saúde';
     }
 
-    const match = raw.match(/(?:r\$\s*)?(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/i);
+    const match = raw.match(/(?:r\$\s*|brl\s*)?(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/i);
     const amount = match ? sanitizeReceiptAmount(parseCurrencyInput(match[1])) : null;
 
     const description = raw
@@ -216,7 +258,7 @@
       .slice(0, 60)
       .trim() || (type === 'income' ? 'Entrada por voz' : type === 'investment' ? 'Investimento por voz' : 'Lançamento por voz');
 
-    return { amount, type, category, description };
+    return { amount, type, category, description, raw, scores };
   }
 
   function loadImageElementFromFile(file) {
@@ -239,6 +281,7 @@
       let source = null;
       let width = 0;
       let height = 0;
+      let isBitmap = false;
 
       if (typeof createImageBitmap === 'function') {
         try {
@@ -246,6 +289,7 @@
           source = bitmap;
           width = bitmap.width || 1;
           height = bitmap.height || 1;
+          isBitmap = true;
         } catch (_) {
           source = null;
         }
@@ -268,12 +312,12 @@
       canvas.height = targetH;
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) {
-        source.close?.();
+        if (isBitmap && source.close) source.close();
         return file;
       }
       ctx.filter = 'grayscale(100%) contrast(135%)';
       ctx.drawImage(source, 0, 0, targetW, targetH);
-      source.close?.();
+      if (isBitmap && source.close) source.close();
 
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
       return blob || file;
@@ -1100,6 +1144,7 @@
     const baseDate = String(tx.date || todayISO()).slice(0, 10);
     const groupId = totalInstallments > 1 ? `inst_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` : null;
     const installmentAmount = Number((amount / totalInstallments).toFixed(2));
+    const normalizedType = ['income', 'expense', 'investment'].includes(tx.type) ? tx.type : 'expense';
 
     for (let i = 1; i <= totalInstallments; i++) {
       const isLast = i === totalInstallments;
@@ -1108,7 +1153,7 @@
         description: String(tx.description || 'Lançamento').trim(),
         amount: isLast ? Number((amount - installmentAmount * (totalInstallments - 1)).toFixed(2)) : installmentAmount,
         date: totalInstallments > 1 ? addMonthsISO(baseDate, i - 1) : baseDate,
-        type: ['income', 'expense', 'investment'].includes(tx.type) ? tx.type : 'expense',
+        type: normalizedType,
         category: String(tx.category || 'Outros').trim(),
         totalInstallments,
         installmentNumber: totalInstallments > 1 ? i : 1,
@@ -1298,6 +1343,7 @@
       activeRecognition = new SR();
       activeRecognition.lang = 'pt-BR';
       activeRecognition.interimResults = false;
+      activeRecognition.maxAlternatives = 3;
       activeRecognition.onstart = () => {
         setVoiceWaveActive(true);
         notifyUser('Ouvindo...', 0);
@@ -1306,8 +1352,16 @@
         setVoiceWaveActive(true);
       };
       activeRecognition.onresult = (ev) => {
-        const transcript = ev.results?.[0]?.[0]?.transcript || '';
-        const parsed = parseVoiceTransaction(transcript);
+        const resultItem = ev.results?.[0];
+        const alternatives = [];
+        if (resultItem) {
+          for (let i = 0; i < resultItem.length; i++) {
+            const txt = resultItem[i]?.transcript;
+            if (txt) alternatives.push(txt);
+          }
+        }
+        const transcript = alternatives[0] || '';
+        const parsed = parseVoiceTransaction(alternatives.length ? alternatives : transcript);
         const labelTipo = parsed.type === 'income' ? 'Entrada' : parsed.type === 'investment' ? 'Investimento' : 'Saída';
         const transcriptEl = document.getElementById('voice-transcript');
         const resultBox = document.getElementById('voice-result');

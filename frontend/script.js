@@ -19,6 +19,8 @@
   };
 
   let activeRecognition = null;
+  let voiceWaveTimer = null;
+  let cameraStream = null;
   let lastReceiptSignature = '';
   let lastReceiptTimestamp = 0;
   let pendingCheckoutPlanKey = null;
@@ -147,6 +149,8 @@
     state.isRecording = isActive;
     const waveEl = document.getElementById('voice-wave');
     const btnEl = document.getElementById('start-record-btn');
+    const bars = waveEl ? [...waveEl.querySelectorAll('span')] : [];
+
     if (waveEl) {
       waveEl.classList.toggle('is-recording', isActive);
       waveEl.setAttribute('data-recording', isActive ? 'true' : 'false');
@@ -155,6 +159,32 @@
       btnEl.classList.toggle('is-recording', isActive);
       btnEl.setAttribute('aria-pressed', isActive ? 'true' : 'false');
     }
+
+    clearInterval(voiceWaveTimer);
+    voiceWaveTimer = null;
+
+    if (!bars.length) return;
+
+    if (!isActive) {
+      bars.forEach((bar) => {
+        bar.style.height = '6px';
+        bar.style.opacity = '0.5';
+      });
+      return;
+    }
+
+    let tick = 0;
+    const animateBars = () => {
+      tick += 1;
+      bars.forEach((bar, i) => {
+        const wave = Math.abs(Math.sin(tick * 0.55 + i * 0.9));
+        const h = Math.round(6 + wave * 18);
+        bar.style.height = `${h}px`;
+        bar.style.opacity = '1';
+      });
+    };
+    animateBars();
+    voiceWaveTimer = setInterval(animateBars, 120);
   }
 
   function parseVoiceTransaction(transcript) {
@@ -164,18 +194,18 @@
     let type = 'expense';
     let category = 'Outros';
 
-    if (/\b(investimento|investimentos|investir|aporte|acao|acoes|fii|fiis|tesouro|cdb|renda fixa|cripto|bitcoin|bolsa|corretora|poupanca)\b/.test(normalized)) {
+    if (/(investimento|investimentos|investir|aporte|acao|acoes|fii|fiis|tesouro|cdb|renda fixa|cripto|bitcoin|bolsa|corretora|poupanca)/.test(normalized)) {
       type = 'investment';
       category = 'Investimentos';
-    } else if (/\b(entrada|entradas|receita|receitas|salario|recebi|receber|pagamento recebido|pix recebido|venda|vendas|comissao|frete recebido|lucro|deposito|reembolso|renda|ganhei)\b/.test(normalized)) {
+    } else if (/(entrada|entradas|receita|receitas|salario|recebi|receber|pagamento recebido|pix recebido|venda|vendas|comissao|frete recebido|lucro|deposito|reembolso|renda|ganhei)/.test(normalized)) {
       type = 'income';
       category = 'Salário';
-    } else if (/\b(saida|saidas|despesa|despesas|gasto|gastei|compra|comprei|paguei|conta|boleto|mercado|supermercado|alimentacao|lanche|almoco|jantar|farmacia|saude|aluguel|moradia|carro|combustivel|gasolina|uber|veiculo)\b/.test(normalized)) {
+    } else if (/(saida|saidas|despesa|despesas|gasto|gastei|compra|comprei|paguei|conta|boleto|mercado|supermercado|alimentacao|lanche|almoco|jantar|farmacia|saude|aluguel|moradia|carro|combustivel|gasolina|uber|veiculo)/.test(normalized)) {
       type = 'expense';
-      if (/\b(mercado|supermercado|alimentacao|lanche|almoco|jantar|padaria|acougue)\b/.test(normalized)) category = 'Alimentação';
-      else if (/\b(aluguel|condominio|luz|agua|energia|moradia)\b/.test(normalized)) category = 'Moradia';
-      else if (/\b(carro|combustivel|gasolina|uber|99|oficina|ipva|veiculo)\b/.test(normalized)) category = 'Veículo';
-      else if (/\b(farmacia|medico|consulta|exame|saude)\b/.test(normalized)) category = 'Saúde';
+      if (/(mercado|supermercado|alimentacao|lanche|almoco|jantar|padaria|acougue)/.test(normalized)) category = 'Alimentação';
+      else if (/(aluguel|condominio|luz|agua|energia|moradia)/.test(normalized)) category = 'Moradia';
+      else if (/(carro|combustivel|gasolina|uber|99|oficina|ipva|veiculo)/.test(normalized)) category = 'Veículo';
+      else if (/(farmacia|medico|consulta|exame|saude)/.test(normalized)) category = 'Saúde';
     }
 
     const match = raw.match(/(?:r\$\s*)?(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/i);
@@ -265,6 +295,70 @@
       return sanitizeReceiptAmount(parseCurrencyInput(last[1]));
     }
     return null;
+  }
+
+  async function runReceiptOcr(file) {
+    if (!file || isScanningReceipt) {
+      if (!file) notifyUser('Selecione ou tire foto de um comprovante.', 2500);
+      return;
+    }
+    const sig = `${file.name || 'foto'}:${file.size}:${file.lastModified || 0}`;
+    if (sig === lastReceiptSignature && Date.now() - lastReceiptTimestamp < 4000) return;
+    lastReceiptSignature = sig;
+    lastReceiptTimestamp = Date.now();
+    isScanningReceipt = true;
+    notifyUser('Lendo comprovante...', 0);
+    try {
+      const Tesseract = window.ensureTesseractLoaded ? await window.ensureTesseractLoaded() : null;
+      if (!Tesseract) {
+        notifyUser('OCR indisponível no momento.', 3000);
+        return;
+      }
+      const preparedImage = await preprocessReceiptImageForOcr(file);
+      const { data } = await Tesseract.recognize(preparedImage, 'por');
+      const amount = extractReceiptAmount(data?.text || '');
+      if (amount) {
+        document.getElementById('amount').value = String(amount);
+        if (!document.getElementById('description').value) document.getElementById('description').value = 'Comprovante escaneado';
+        notifyUser(`Valor encontrado: ${formatBRL(amount)}. Revise e salve.`, 4000);
+      } else {
+        notifyUser('Valor total não identificado no comprovante.', 3500);
+      }
+    } finally {
+      isScanningReceipt = false;
+    }
+  }
+
+  function stopCameraModal() {
+    if (cameraStream) {
+      cameraStream.getTracks().forEach((t) => t.stop());
+      cameraStream = null;
+    }
+    const modal = document.getElementById('camera-capture-modal');
+    if (modal) modal.style.display = 'none';
+  }
+
+  async function openCameraModalOrFallback() {
+    const input = document.getElementById('receipt-file-input');
+    const modal = document.getElementById('camera-capture-modal');
+    const video = document.getElementById('camera-capture-video');
+
+    if (!navigator.mediaDevices?.getUserMedia || !modal || !video) {
+      if (input) { input.value = ''; input.click(); }
+      return;
+    }
+
+    try {
+      cameraStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false
+      });
+      video.srcObject = cameraStream;
+      modal.style.display = 'flex';
+    } catch (_) {
+      stopCameraModal();
+      if (input) { input.value = ''; input.click(); }
+    }
   }
 
   function getSessionUser() {
@@ -1231,7 +1325,7 @@
           });
           notifyUser(`Lançado por voz (${labelTipo}): ${formatBRL(parsed.amount)}`, 3500);
         } else {
-          notifyUser('Não consegui identificar o valor falado.', 3000);
+          notifyUser(`Ouvi "${transcript}", mas não identifiquei valor.`, 3500);
         }
       };
       activeRecognition.onerror = () => {
@@ -1253,34 +1347,37 @@
       }
     });
 
-    document.getElementById('take-receipt-photo-btn')?.addEventListener('click', () => {
+    document.getElementById('take-receipt-photo-btn')?.addEventListener('click', openCameraModalOrFallback);
+    document.getElementById('close-camera-modal-btn')?.addEventListener('click', stopCameraModal);
+    document.getElementById('camera-fallback-file-btn')?.addEventListener('click', () => {
+      stopCameraModal();
       const input = document.getElementById('receipt-file-input');
-      if (!input) return;
-      input.setAttribute('capture', 'environment');
-      input.value = '';
-      input.click();
+      if (input) { input.value = ''; input.click(); }
+    });
+    document.getElementById('snap-camera-photo-btn')?.addEventListener('click', async () => {
+      const video = document.getElementById('camera-capture-video');
+      if (!video || !video.videoWidth) {
+        stopCameraModal();
+        return;
+      }
+      const maxSide = 1280;
+      const scale = Math.min(1, maxSide / Math.max(video.videoWidth, video.videoHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+      const ctx = canvas.getContext('2d');
+      ctx?.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.84));
+      stopCameraModal();
+      if (blob) {
+        const photoFile = new File([blob], `comprovante_${Date.now()}.jpg`, { type: 'image/jpeg' });
+        await runReceiptOcr(photoFile);
+      }
     });
 
     document.getElementById('scan-receipt-btn')?.addEventListener('click', async () => {
       const file = document.getElementById('receipt-file-input')?.files?.[0];
-      if (!file || isScanningReceipt) { if (!file) notifyUser('Selecione ou tire foto de um comprovante.', 2500); return; }
-      const sig = `${file.name}:${file.size}:${file.lastModified}`;
-      if (sig === lastReceiptSignature && Date.now() - lastReceiptTimestamp < 4000) return;
-      lastReceiptSignature = sig; lastReceiptTimestamp = Date.now();
-      isScanningReceipt = true;
-      notifyUser('Lendo comprovante...', 0);
-      try {
-        const Tesseract = window.ensureTesseractLoaded ? await window.ensureTesseractLoaded() : null;
-        if (!Tesseract) { notifyUser('OCR indisponível no momento.', 3000); return; }
-        const preparedImage = await preprocessReceiptImageForOcr(file);
-        const { data } = await Tesseract.recognize(preparedImage, 'por');
-        const amount = extractReceiptAmount(data?.text || '');
-        if (amount) {
-          document.getElementById('amount').value = String(amount);
-          if (!document.getElementById('description').value) document.getElementById('description').value = 'Comprovante escaneado';
-          notifyUser(`Valor encontrado: ${formatBRL(amount)}. Revise e salve.`, 4000);
-        } else notifyUser('Valor total não identificado no comprovante.', 3500);
-      } finally { isScanningReceipt = false; }
+      await runReceiptOcr(file);
     });
   }
 

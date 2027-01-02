@@ -168,40 +168,41 @@
     }
 
     .voice-waves {
-      display: inline-flex;
-      align-items: center;
-      gap: 3px;
-      height: 20px;
+      display: inline-flex !important;
+      align-items: center !important;
+      gap: 3px !important;
+      height: 22px !important;
     }
 
     .voice-waves span {
-      display: block;
-      width: 3px;
-      height: 6px;
-      border-radius: 999px;
-      background: #38bdf8;
-      opacity: 0.45;
-      transition: height 0.15s ease, opacity 0.15s ease;
+      display: block !important;
+      width: 3px !important;
+      height: 6px !important;
+      border-radius: 999px !important;
+      background: #38bdf8 !important;
+      opacity: 0.45 !important;
+      transition: height 0.15s ease, opacity 0.15s ease !important;
     }
 
     .voice-waves.is-recording span {
-      opacity: 1;
-      animation: mfVoiceWave 0.85s ease-in-out infinite;
+      opacity: 1 !important;
+      background: #34d399 !important;
+      animation: mfVoiceWave 0.75s ease-in-out infinite !important;
     }
 
-    .voice-waves.is-recording span:nth-child(2) { animation-delay: 0.12s; }
-    .voice-waves.is-recording span:nth-child(3) { animation-delay: 0.24s; }
-    .voice-waves.is-recording span:nth-child(4) { animation-delay: 0.36s; }
-    .voice-waves.is-recording span:nth-child(5) { animation-delay: 0.48s; }
+    .voice-waves.is-recording span:nth-child(2) { animation-delay: 0.12s !important; }
+    .voice-waves.is-recording span:nth-child(3) { animation-delay: 0.24s !important; }
+    .voice-waves.is-recording span:nth-child(4) { animation-delay: 0.36s !important; }
+    .voice-waves.is-recording span:nth-child(5) { animation-delay: 0.48s !important; }
 
     .voice-inline-trigger.is-recording {
-      border-color: #38bdf8;
-      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.25);
+      border-color: #34d399 !important;
+      box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.28) !important;
     }
 
     @keyframes mfVoiceWave {
       0%, 100% { height: 5px; }
-      50% { height: 20px; }
+      50% { height: 22px; }
     }
 
     :is(button, input, select, a):focus-visible {
@@ -611,6 +612,6 @@
       return window.__tesseractLoadingPromise;
     };
   </script>
-  <script src="script.js?v=2.0.2" defer></script>
+  <script src="script.js?v=2.0.3" defer></script>
 </body>
 </html>

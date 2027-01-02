@@ -147,7 +147,10 @@
     state.isRecording = isActive;
     const waveEl = document.getElementById('voice-wave');
     const btnEl = document.getElementById('start-record-btn');
-    if (waveEl) waveEl.classList.toggle('is-recording', isActive);
+    if (waveEl) {
+      waveEl.classList.toggle('is-recording', isActive);
+      waveEl.setAttribute('data-recording', isActive ? 'true' : 'false');
+    }
     if (btnEl) {
       btnEl.classList.toggle('is-recording', isActive);
       btnEl.setAttribute('aria-pressed', isActive ? 'true' : 'false');
@@ -161,10 +164,10 @@
     let type = 'expense';
     let category = 'Outros';
 
-    if (/\b(investimento|investimentos|investir|aporte|acao|acoes|fii|fiis|tesouro|cdb|renda fixa|cripto|bitcoin|bolsa|corretora)\b/.test(normalized)) {
+    if (/\b(investimento|investimentos|investir|aporte|acao|acoes|fii|fiis|tesouro|cdb|renda fixa|cripto|bitcoin|bolsa|corretora|poupanca)\b/.test(normalized)) {
       type = 'investment';
       category = 'Investimentos';
-    } else if (/\b(entrada|entradas|receita|receitas|salario|pagamento recebido|pix recebido|venda|vendas|comissao|frete recebido|lucro|deposito|reembolso|renda)\b/.test(normalized)) {
+    } else if (/\b(entrada|entradas|receita|receitas|salario|recebi|receber|pagamento recebido|pix recebido|venda|vendas|comissao|frete recebido|lucro|deposito|reembolso|renda|ganhei)\b/.test(normalized)) {
       type = 'income';
       category = 'Salário';
     } else if (/\b(saida|saidas|despesa|despesas|gasto|gastei|compra|comprei|paguei|conta|boleto|mercado|supermercado|alimentacao|lanche|almoco|jantar|farmacia|saude|aluguel|moradia|carro|combustivel|gasolina|uber|veiculo)\b/.test(normalized)) {
@@ -186,32 +189,82 @@
     return { amount, type, category, description };
   }
 
+  function loadImageElementFromFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = String(reader.result || '');
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
+
   async function preprocessReceiptImageForOcr(file) {
     if (!file || typeof document === 'undefined') return file;
     try {
-      const bitmap = await createImageBitmap(file);
+      let source = null;
+      let width = 0;
+      let height = 0;
+
+      if (typeof createImageBitmap === 'function') {
+        try {
+          const bitmap = await createImageBitmap(file);
+          source = bitmap;
+          width = bitmap.width || 1;
+          height = bitmap.height || 1;
+        } catch (_) {
+          source = null;
+        }
+      }
+
+      if (!source) {
+        const img = await loadImageElementFromFile(file);
+        source = img;
+        width = img.naturalWidth || img.width || 1;
+        height = img.naturalHeight || img.height || 1;
+      }
+
       const maxSide = 1280;
-      const scale = Math.min(1, maxSide / Math.max(bitmap.width || 1, bitmap.height || 1));
-      const width = Math.max(1, Math.round((bitmap.width || 1) * scale));
-      const height = Math.max(1, Math.round((bitmap.height || 1) * scale));
+      const scale = Math.min(1, maxSide / Math.max(width, height));
+      const targetW = Math.max(1, Math.round(width * scale));
+      const targetH = Math.max(1, Math.round(height * scale));
 
       const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
+      canvas.width = targetW;
+      canvas.height = targetH;
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) {
-        bitmap.close?.();
+        source.close?.();
         return file;
       }
       ctx.filter = 'grayscale(100%) contrast(135%)';
-      ctx.drawImage(bitmap, 0, 0, width, height);
-      bitmap.close?.();
+      ctx.drawImage(source, 0, 0, targetW, targetH);
+      source.close?.();
 
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
       return blob || file;
     } catch (_) {
       return file;
     }
+  }
+
+  function extractReceiptAmount(text) {
+    const rawText = String(text || '');
+    const currencyMatches = [...rawText.matchAll(/R\$\s*(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/gi)];
+    if (currencyMatches.length) {
+      const last = currencyMatches[currencyMatches.length - 1];
+      return sanitizeReceiptAmount(parseCurrencyInput(last[1]));
+    }
+    const decimalMatches = [...rawText.matchAll(/\b(\d{1,3}(?:[.\s]\d{3})*,\d{2}|\d+\.\d{2})\b/g)];
+    if (decimalMatches.length) {
+      const last = decimalMatches[decimalMatches.length - 1];
+      return sanitizeReceiptAmount(parseCurrencyInput(last[1]));
+    }
+    return null;
   }
 
   function getSessionUser() {
@@ -1150,19 +1203,24 @@
       }
       activeRecognition = new SR();
       activeRecognition.lang = 'pt-BR';
+      activeRecognition.interimResults = false;
       activeRecognition.onstart = () => {
         setVoiceWaveActive(true);
         notifyUser('Ouvindo...', 0);
       };
+      activeRecognition.onaudiostart = () => {
+        setVoiceWaveActive(true);
+      };
       activeRecognition.onresult = (ev) => {
         const transcript = ev.results?.[0]?.[0]?.transcript || '';
+        const parsed = parseVoiceTransaction(transcript);
+        const labelTipo = parsed.type === 'income' ? 'Entrada' : parsed.type === 'investment' ? 'Investimento' : 'Saída';
         const transcriptEl = document.getElementById('voice-transcript');
         const resultBox = document.getElementById('voice-result');
         if (transcriptEl && resultBox && transcript) {
-          transcriptEl.textContent = transcript;
+          transcriptEl.textContent = `${labelTipo}: ${transcript}`;
           resultBox.style.display = 'block';
         }
-        const parsed = parseVoiceTransaction(transcript);
         if (parsed.amount) {
           addTransaction({
             description: parsed.description,
@@ -1171,7 +1229,6 @@
             type: parsed.type,
             category: parsed.category
           });
-          const labelTipo = parsed.type === 'income' ? 'Entrada' : parsed.type === 'investment' ? 'Investimento' : 'Saída';
           notifyUser(`Lançado por voz (${labelTipo}): ${formatBRL(parsed.amount)}`, 3500);
         } else {
           notifyUser('Não consegui identificar o valor falado.', 3000);
@@ -1217,8 +1274,7 @@
         if (!Tesseract) { notifyUser('OCR indisponível no momento.', 3000); return; }
         const preparedImage = await preprocessReceiptImageForOcr(file);
         const { data } = await Tesseract.recognize(preparedImage, 'por');
-        const m = [...String(data?.text || '').matchAll(/R\$\s*(\d{1,3}(?:[.\s]\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})?)/gi)].pop();
-        const amount = m ? sanitizeReceiptAmount(parseCurrencyInput(m[1])) : null;
+        const amount = extractReceiptAmount(data?.text || '');
         if (amount) {
           document.getElementById('amount').value = String(amount);
           if (!document.getElementById('description').value) document.getElementById('description').value = 'Comprovante escaneado';

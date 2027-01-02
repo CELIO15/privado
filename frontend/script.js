@@ -427,7 +427,7 @@
 
   async function runReceiptOcr(file) {
     if (!file || isScanningReceipt) {
-      if (!file) notifyUser('Tire uma foto ou selecione uma imagem/PDF.', 2500);
+      if (!file) notifyUser('Selecione uma foto ou arquivo PDF.', 2500);
       return;
     }
     const sig = `${file.name || 'comprovante'}:${file.size}:${file.lastModified || 0}`;
@@ -437,7 +437,7 @@
 
     isScanningReceipt = true;
     const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
-    notifyUser(isPdf ? 'Lendo PDF do comprovante...' : 'Lendo comprovante...', 0);
+    notifyUser(isPdf ? 'Lendo PDF...' : 'Lendo comprovante...', 0);
 
     try {
       let amount = null;
@@ -464,7 +464,7 @@
       }
 
       if (amount) {
-        applyAutoReceiptTransaction(amount, isPdf ? 'PDF' : 'Foto');
+        applyAutoReceiptTransaction(amount, isPdf ? 'PDF' : 'Comprovante');
       } else {
         const amountEl = document.getElementById('amount');
         if (amountEl) amountEl.focus();
@@ -1460,39 +1460,12 @@
     });
 
     const fileNameEl = document.getElementById('receipt-file-name');
-    const cameraInput = document.getElementById('receipt-camera-input');
     const fileInput = document.getElementById('receipt-file-input');
-
-    const handleReceiptSelection = async (file, originLabel) => {
-      if (!file) return;
-      if (fileNameEl) fileNameEl.textContent = `${originLabel}: ${file.name || 'arquivo'}`;
-      if (originLabel === 'Câmera' && fileInput && typeof DataTransfer !== 'undefined') {
-        try {
-          const dt = new DataTransfer();
-          dt.items.add(file);
-          fileInput.files = dt.files;
-        } catch (_) {}
-      }
-      await runReceiptOcr(file);
-    };
-
-    document.getElementById('take-receipt-photo-btn')?.addEventListener('click', () => {
-      cameraInput?.click();
-    });
-
-    cameraInput?.addEventListener('change', async (e) => {
-      const file = e.target?.files?.[0];
-      await handleReceiptSelection(file, 'Câmera');
-      e.target.value = '';
-    });
 
     fileInput?.addEventListener('change', async (e) => {
       const file = e.target?.files?.[0];
-      await handleReceiptSelection(file, 'Arquivo');
-    });
-
-    document.getElementById('scan-receipt-btn')?.addEventListener('click', async () => {
-      const file = fileInput?.files?.[0] || cameraInput?.files?.[0];
+      if (!file) return;
+      if (fileNameEl) fileNameEl.textContent = file.name || 'comprovante';
       await runReceiptOcr(file);
     });
   }

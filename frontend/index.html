@@ -194,6 +194,15 @@
       box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.28) !important;
     }
 
+    .receipt-scanner-box {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid rgba(148, 163, 184, 0.18);
+    }
+
     :is(button, input, select, a):focus-visible {
       outline: 2px solid #38bdf8;
       outline-offset: 2px;
@@ -370,15 +379,10 @@
             <button type="submit" class="btn-primary">Adicionar Lançamento</button>
           </form>
 
-          <div class="receipt-scanner-box" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <button type="button" id="take-receipt-photo-btn" class="btn-secondary">Tirar Foto</button>
-            <input id="receipt-camera-input" type="file" accept="image/*" capture="environment" style="display:none;" />
-
-            <label for="receipt-file-input" class="btn-secondary" style="cursor:pointer;margin:0;">Enviar Foto ou PDF</label>
-            <input id="receipt-file-input" type="file" accept="image/*,application/pdf,.pdf" style="display:none;" />
-
-            <button type="button" id="scan-receipt-btn" class="scan-receipt-btn">Escanear Comprovante</button>
-            <small id="receipt-file-name" style="color:var(--text-secondary);font-size:0.8rem;"></small>
+          <div class="receipt-scanner-box">
+            <label for="receipt-file-input" style="font-size: 0.85rem; color: var(--text-secondary);">Comprovante (Câmera, Foto ou PDF — lançamento automático)</label>
+            <input id="receipt-file-input" class="erp-input" type="file" accept="image/*,application/pdf,.pdf" />
+            <small id="receipt-file-name" style="color: var(--text-secondary); font-size: 0.78rem;"></small>
           </div>
         </div>
       </section>
@@ -628,6 +632,6 @@
       return window.__pdfjsLoadingPromise;
     };
   </script>
-  <script src="script.js?v=2.0.6" defer></script>
+  <script src="script.js?v=2.0.7" defer></script>
 </body>
 </html>

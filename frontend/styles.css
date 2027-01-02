@@ -349,6 +349,12 @@ body::after {
   box-shadow: 0 8px 22px rgba(37, 99, 235, 0.6);
 }
 
+.voice-inline-trigger.is-recording {
+  background: linear-gradient(135deg, #dc2626, #b91c1c);
+  border-color: rgba(252, 165, 165, 0.75);
+  box-shadow: 0 0 0 6px rgba(239, 68, 68, 0.22);
+}
+
 .voice-inline-trigger svg {
   width: 20px;
   height: 20px;
@@ -358,7 +364,7 @@ body::after {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 18px;
+  height: 24px;
 }
 
 .voice-waves span {
@@ -366,24 +372,31 @@ body::after {
   height: 6px;
   border-radius: 999px;
   background: var(--text-muted);
-  transition: height 0.2s ease, background 0.2s ease;
+  opacity: 0.55;
+  transition: height 0.14s ease, background 0.14s ease, opacity 0.14s ease;
 }
 
-.voice-waves.active span {
+.voice-waves.active span,
+.voice-waves.is-recording span {
   background: #60a5fa;
-  animation: wavePulse 0.8s ease-in-out infinite;
+  opacity: 1;
+  animation: wavePulse 0.72s ease-in-out infinite;
 }
 
-.voice-waves.active span:nth-child(2) {
+.voice-waves.active span:nth-child(2),
+.voice-waves.is-recording span:nth-child(2) {
   animation-delay: 0.12s;
 }
-.voice-waves.active span:nth-child(3) {
+.voice-waves.active span:nth-child(3),
+.voice-waves.is-recording span:nth-child(3) {
   animation-delay: 0.24s;
 }
-.voice-waves.active span:nth-child(4) {
+.voice-waves.active span:nth-child(4),
+.voice-waves.is-recording span:nth-child(4) {
   animation-delay: 0.36s;
 }
-.voice-waves.active span:nth-child(5) {
+.voice-waves.active span:nth-child(5),
+.voice-waves.is-recording span:nth-child(5) {
   animation-delay: 0.48s;
 }
 
@@ -392,7 +405,7 @@ body::after {
     height: 5px;
   }
   50% {
-    height: 18px;
+    height: 22px;
   }
 }
 
@@ -416,6 +429,40 @@ body::after {
 .voice-actions {
   display: flex;
   gap: 8px;
+}
+
+/* Modal de captura de foto / câmera */
+#camera-capture-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 9990;
+  background: rgba(2, 5, 16, 0.88);
+  backdrop-filter: blur(6px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+#camera-capture-modal .camera-modal-card {
+  width: 100%;
+  max-width: 520px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+}
+
+#camera-capture-video {
+  width: 100%;
+  max-height: 60vh;
+  border-radius: var(--radius-sm);
+  background: #020510;
+  object-fit: cover;
 }
 
 /* Cartões de Resumo lado a lado */

@@ -152,6 +152,7 @@
     const bars = waveEl ? [...waveEl.querySelectorAll('span')] : [];
 
     if (waveEl) {
+      waveEl.classList.toggle('active', isActive);
       waveEl.classList.toggle('is-recording', isActive);
       waveEl.setAttribute('data-recording', isActive ? 'true' : 'false');
     }
@@ -165,26 +166,10 @@
 
     if (!bars.length) return;
 
-    if (!isActive) {
-      bars.forEach((bar) => {
-        bar.style.height = '6px';
-        bar.style.opacity = '0.5';
-      });
-      return;
-    }
-
-    let tick = 0;
-    const animateBars = () => {
-      tick += 1;
-      bars.forEach((bar, i) => {
-        const wave = Math.abs(Math.sin(tick * 0.55 + i * 0.9));
-        const h = Math.round(6 + wave * 18);
-        bar.style.height = `${h}px`;
-        bar.style.opacity = '1';
-      });
-    };
-    animateBars();
-    voiceWaveTimer = setInterval(animateBars, 120);
+    bars.forEach((bar) => {
+      bar.style.height = '';
+      bar.style.opacity = isActive ? '1' : '';
+    });
   }
 
   function normalizeVoiceText(raw) {
@@ -1427,6 +1412,11 @@
         const photoFile = new File([blob], `comprovante_${Date.now()}.jpg`, { type: 'image/jpeg' });
         await runReceiptOcr(photoFile);
       }
+    });
+
+    document.getElementById('receipt-file-input')?.addEventListener('change', async (e) => {
+      const file = e.target?.files?.[0];
+      if (file) await runReceiptOcr(file);
     });
 
     document.getElementById('scan-receipt-btn')?.addEventListener('click', async () => {

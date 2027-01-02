@@ -19,8 +19,10 @@
   };
 
   let activeRecognition = null;
-  let voiceWaveTimer = null;
-  let cameraStream = null;
+  let audioContext = null;
+  let analyserNode = null;
+  let micStream = null;
+  let waveRafId = null;
   let lastReceiptSignature = '';
   let lastReceiptTimestamp = 0;
   let pendingCheckoutPlanKey = null;
@@ -144,6 +146,52 @@
     return Number(n.toFixed(2));
   }
 
+  async function startAudioAnalyser() {
+    if (!navigator.mediaDevices?.getUserMedia) return;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    try {
+      stopAudioAnalyser();
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      audioContext = new AudioCtx();
+      const src = audioContext.createMediaStreamSource(micStream);
+      analyserNode = audioContext.createAnalyser();
+      analyserNode.fftSize = 64;
+      src.connect(analyserNode);
+
+      const bars = [...document.querySelectorAll('#voice-wave span')];
+      const dataArr = new Uint8Array(analyserNode.frequencyBinCount);
+
+      const loop = () => {
+        if (!state.isRecording || !analyserNode || !bars.length) return;
+        analyserNode.getByteFrequencyData(dataArr);
+        bars.forEach((bar, i) => {
+          const val = dataArr[i * 2] || 0;
+          const h = Math.max(6, Math.min(25, Math.round(6 + (val / 255) * 19)));
+          bar.style.height = `${h}px`;
+        });
+        waveRafId = requestAnimationFrame(loop);
+      };
+      waveRafId = requestAnimationFrame(loop);
+    } catch (_) {}
+  }
+
+  function stopAudioAnalyser() {
+    if (waveRafId) {
+      cancelAnimationFrame(waveRafId);
+      waveRafId = null;
+    }
+    if (micStream) {
+      micStream.getTracks().forEach((t) => t.stop());
+      micStream = null;
+    }
+    if (audioContext) {
+      audioContext.close().catch(() => {});
+      audioContext = null;
+    }
+    analyserNode = null;
+  }
+
   function setVoiceWaveActive(active) {
     const isActive = Boolean(active);
     state.isRecording = isActive;
@@ -157,19 +205,20 @@
       waveEl.setAttribute('data-recording', isActive ? 'true' : 'false');
     }
     if (btnEl) {
+      btnEl.classList.toggle('active', isActive);
       btnEl.classList.toggle('is-recording', isActive);
       btnEl.setAttribute('aria-pressed', isActive ? 'true' : 'false');
     }
 
-    clearInterval(voiceWaveTimer);
-    voiceWaveTimer = null;
-
-    if (!bars.length) return;
-
-    bars.forEach((bar) => {
-      bar.style.height = '';
-      bar.style.opacity = isActive ? '1' : '';
-    });
+    if (isActive) {
+      startAudioAnalyser();
+    } else {
+      stopAudioAnalyser();
+      bars.forEach((bar) => {
+        bar.style.height = '';
+        bar.style.opacity = '';
+      });
+    }
   }
 
   function normalizeVoiceText(raw) {
@@ -331,8 +380,12 @@
       if (!file) notifyUser('Selecione ou tire foto de um comprovante.', 2500);
       return;
     }
+    if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '')) {
+      notifyUser('Para PDF, envie uma foto ou print da nota fiscal.', 3800);
+      return;
+    }
     const sig = `${file.name || 'foto'}:${file.size}:${file.lastModified || 0}`;
-    if (sig === lastReceiptSignature && Date.now() - lastReceiptTimestamp < 4000) return;
+    if (sig === lastReceiptSignature && Date.now() - lastReceiptTimestamp < 2500) return;
     lastReceiptSignature = sig;
     lastReceiptTimestamp = Date.now();
     isScanningReceipt = true;
@@ -358,38 +411,6 @@
     }
   }
 
-  function stopCameraModal() {
-    if (cameraStream) {
-      cameraStream.getTracks().forEach((t) => t.stop());
-      cameraStream = null;
-    }
-    const modal = document.getElementById('camera-capture-modal');
-    if (modal) modal.style.display = 'none';
-  }
-
-  async function openCameraModalOrFallback() {
-    const input = document.getElementById('receipt-file-input');
-    const modal = document.getElementById('camera-capture-modal');
-    const video = document.getElementById('camera-capture-video');
-
-    if (!navigator.mediaDevices?.getUserMedia || !modal || !video) {
-      if (input) { input.value = ''; input.click(); }
-      return;
-    }
-
-    try {
-      cameraStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
-        audio: false
-      });
-      video.srcObject = cameraStream;
-      modal.style.display = 'flex';
-    } catch (_) {
-      stopCameraModal();
-      if (input) { input.value = ''; input.click(); }
-    }
-  }
-
   function getSessionUser() {
     if (currentSessionUser) return currentSessionUser;
     try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (_) { return null; }
@@ -403,9 +424,7 @@
     } catch (_) {}
   }
 
-  function isAdminRole() {
-    return getSessionUser()?.role === 'admin';
-  }
+  function isAdminRole() { return getSessionUser()?.role === 'admin'; }
 
   function syncAdminNavVisibility() {
     const navAdminBtn = document.getElementById('nav-admin-btn');
@@ -438,9 +457,7 @@
     try {
       const raw = localStorage.getItem(getUserStorageKey());
       return raw ? sanitizeLoadedState(JSON.parse(raw)) : defaultState();
-    } catch (_) {
-      return defaultState();
-    }
+    } catch (_) { return defaultState(); }
   }
 
   function saveState() {
@@ -461,7 +478,7 @@
     toast.style.display = 'block';
 
     const statusEl = document.getElementById('voice-status');
-    if (statusEl && /ouvindo|microfone|voz|áudio|audio|falha|permissão|comprovante|enviado|lançado/i.test(String(message ?? ''))) {
+    if (statusEl && /ouvindo|microfone|voz|áudio|audio|falha|permissão|comprovante|nota|enviado|lançado/i.test(String(message ?? ''))) {
       statusEl.textContent = String(message ?? '');
     }
 
@@ -476,9 +493,7 @@
       const res = await fetch(url, { credentials: 'include', ...options, signal: controller.signal });
       const data = await res.json().catch(() => ({}));
       return { res, data };
-    } finally {
-      clearTimeout(timer);
-    }
+    } finally { clearTimeout(timer); }
   }
 
   function downloadCsv(filename, headers, rows) {
@@ -581,12 +596,8 @@
 
     const countdown = getTrialCountdownInfo(state.subscription);
     if (countdownEl) {
-      if (countdown) {
-        countdownEl.style.display = 'inline-flex';
-        countdownEl.textContent = countdown.badgeText;
-      } else {
-        countdownEl.style.display = 'none';
-      }
+      if (countdown) { countdownEl.style.display = 'inline-flex'; countdownEl.textContent = countdown.badgeText; }
+      else countdownEl.style.display = 'none';
     }
   }
 
@@ -1333,9 +1344,7 @@
         setVoiceWaveActive(true);
         notifyUser('Ouvindo...', 0);
       };
-      activeRecognition.onaudiostart = () => {
-        setVoiceWaveActive(true);
-      };
+      activeRecognition.onaudiostart = () => { setVoiceWaveActive(true); };
       activeRecognition.onresult = (ev) => {
         const resultItem = ev.results?.[0];
         const alternatives = [];
@@ -1386,38 +1395,14 @@
       }
     });
 
-    document.getElementById('take-receipt-photo-btn')?.addEventListener('click', openCameraModalOrFallback);
-    document.getElementById('close-camera-modal-btn')?.addEventListener('click', stopCameraModal);
-    document.getElementById('camera-fallback-file-btn')?.addEventListener('click', () => {
-      stopCameraModal();
-      const input = document.getElementById('receipt-file-input');
-      if (input) { input.value = ''; input.click(); }
-    });
-    document.getElementById('snap-camera-photo-btn')?.addEventListener('click', async () => {
-      const video = document.getElementById('camera-capture-video');
-      if (!video || !video.videoWidth) {
-        stopCameraModal();
-        return;
-      }
-      const maxSide = 1280;
-      const scale = Math.min(1, maxSide / Math.max(video.videoWidth, video.videoHeight));
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
-      const ctx = canvas.getContext('2d');
-      ctx?.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.84));
-      stopCameraModal();
-      if (blob) {
-        const photoFile = new File([blob], `comprovante_${Date.now()}.jpg`, { type: 'image/jpeg' });
-        await runReceiptOcr(photoFile);
-      }
-    });
-
-    document.getElementById('receipt-file-input')?.addEventListener('change', async (e) => {
-      const file = e.target?.files?.[0];
-      if (file) await runReceiptOcr(file);
-    });
+    const receiptInput = document.getElementById('receipt-file-input');
+    if (receiptInput) {
+      receiptInput.removeAttribute('capture');
+      receiptInput.addEventListener('change', async (e) => {
+        const file = e.target?.files?.[0];
+        if (file) await runReceiptOcr(file);
+      });
+    }
 
     document.getElementById('scan-receipt-btn')?.addEventListener('click', async () => {
       const file = document.getElementById('receipt-file-input')?.files?.[0];
